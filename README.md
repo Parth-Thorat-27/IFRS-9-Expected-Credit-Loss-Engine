@@ -1,5 +1,7 @@
 # IFRS 9 Expected Credit Loss Engine
 
+[![CI](https://github.com/Parth-Thorat-27/IFRS-9-Expected-Credit-Loss-Engine/actions/workflows/ci.yml/badge.svg)](https://github.com/Parth-Thorat-27/IFRS-9-Expected-Credit-Loss-Engine/actions/workflows/ci.yml)
+
 A small version of the monthly provisioning run a bank does under IFRS 9. Each
 month it loads a snapshot of the loan book into Oracle and rejects bad rows
 with a data quality rules engine. It scores every loan's probability of default
@@ -90,6 +92,20 @@ The simulator seeded 643 deliberate errors into the 7 files; data quality caught
 **ECL engine, v1 against v2.** On Mar 2019 (99,922 loans, best of three runs): set-based `run_v2` 7.45 s, row-by-row `run_v1` 8.09 s, the same ECL to the cent on every loan. A closed-form variant took 1.88 s. [docs/performance.md](docs/performance.md) explains why set-based SQL isn't automatically faster here.
 <!-- results:end -->
 
+## Model validation
+
+`python/validate_model.py` checks the finished engine from files, without the
+database. It changes none of the results above.
+
+![Predicted and actual 12-month default rate by loan age](docs/img/pd_backtest.svg)
+
+- **The engine's ECL calculation holds up.** A separate NumPy version matches all 642,335 loan-month results to within a cent.
+- **The constant-hazard PD doesn't.** Among up-to-date 2015 loans, it predicts too many defaults for new loans and too few for older ones: actual defaults are 0.67x the prediction at issue and 1.43x at 12 months.
+- **That would move the provision.** Correcting for loan age raises the March 2019 ECL by 12% to 18% on the central assumption, and by 3% to 27% across all the cases tested.
+- **A more complex model barely helps.** Gradient boosting adds 0.0055 AUC.
+
+The method, tables and limits are in [docs/model_validation.md](docs/model_validation.md).
+
 ## How to run it
 
 ### Prerequisites
@@ -157,6 +173,9 @@ for the 2nd of each month. The demo dates are historical, so
 ```bash
 python -m pytest                     # the full suite (needs the database and a completed run)
 python -m pytest -m "not slow"       # skip the batch re-run tests, which run the real batch three times
+
+# The tests CI runs: no database or data needed
+python -m pytest tests/test_pd_conversion.py tests/test_ecl_vector.py tests/test_validation.py
 ```
 
 **Generated docs**, refreshed after a run:
@@ -166,6 +185,7 @@ python python/benchmark_ecl.py --reporting-date 2019-03-31   # docs/performance.
 python python/golden_example.py                               # the worked example in docs/methodology.md
 scripts/generate_data_dictionary.sh                           # docs/data_dictionary.md
 python python/readme_results.py                               # the Results section above
+python python/validate_model.py                               # docs/model_validation.md and its chart (no database)
 ```
 
 ## Methodology in brief
@@ -212,7 +232,8 @@ ifrs9-ecl-engine/
 ├── python/
 │   ├── ecl/                    # shared code: DB, config, PD maths, ECL maths, SVG charts
 │   └── prepare_data.py, train_pd_model.py, simulate_months.py, score_pd.py,
-│       make_report.py, benchmark_ecl.py, golden_example.py, readme_results.py
+│       make_report.py, benchmark_ecl.py, golden_example.py, readme_results.py,
+│       validate_model.py
 ├── scripts/
 │   ├── lib/common.sh           # strict mode, logging, run_sql, error trap
 │   ├── setup_db.sh, load_history.sh, load_params.sh
@@ -230,6 +251,7 @@ ifrs9-ecl-engine/
 | [SPEC.md](docs/SPEC.md) | The build specification |
 | [methodology.md](docs/methodology.md) | Staging, PD, LGD, EAD, ECL, scenarios, floors, the golden worked example |
 | [model_report.md](docs/model_report.md) | PD model data, features, out-of-time results, calibration by decile (generated) |
+| [model_validation.md](docs/model_validation.md) | PD backtest by loan age, challenger model, stability, engine recalculated in Python (generated) |
 | [performance.md](docs/performance.md) | Row-by-row against set-based ECL, measured (generated) |
 | [data_dictionary.md](docs/data_dictionary.md) | Every table and column, from the Oracle comments (generated) |
 | [data_profile.md](docs/data_profile.md) | Profile of the raw data and the choices made from it (generated) |
@@ -243,7 +265,7 @@ ifrs9-ecl-engine/
 - **The monthly history is simulated.** The public data is a single snapshot, so only March 2019 is real. April to September are simulated from it with a roll-rate matrix (`config/settings.json`), with deliberate errors seeded into every file.
 - **The RBI rules are applied to a US dataset as an exercise.** The staging backstops and provision floors come from the Reserve Bank of India's ECL directions. Lending Club is a US lender. Stage 3 is assessed per loan, not per borrower, because the public data has no usable borrower id.
 - **The PD model ranks better than it calibrates.** On the 2015 test vintage the mean predicted PD is 2.18 points below the observed default rate ([model report](docs/model_report.md)). A production model would be recalibrated or carry a margin of conservatism. Today's FICO is plugged into a model trained on origination FICO.
-- **The method is simplified.** The hazard is constant over a loan's life. The contract rate stands in for the effective interest rate, and there are no prepayments. LGD is a historical average by grade with undiscounted recoveries. The scenarios are fixed PD multipliers, not a macroeconomic model.
+- **The method is simplified.** The hazard is constant over a loan's life, which the [backtest](docs/model_validation.md) shows is wrong in both directions. The contract rate stands in for the effective interest rate, and there are no prepayments. LGD is a historical average by grade with undiscounted recoveries. The scenarios are fixed PD multipliers, not a macroeconomic model.
 - **The environment.** Built and run on one Windows laptop with Git Bash rather than WSL, against Oracle Database Free (2 CPU threads), so the timings are laptop timings. Cron is documented but not scheduled. The Power BI guide hasn't been tried in Power BI ([decisions](docs/decisions.md)).
 
 ## What I'd build next
@@ -251,5 +273,6 @@ ifrs9-ecl-engine/
 - A downside scenario linked to an unemployment path, instead of a fixed PD multiplier.
 - A `BULK COLLECT` / `FORALL` version of the ECL loop, timed against `run_v1` and `run_v2`.
 - RBI Annex 4 disclosures: stage-wise amounts and movements by product, geography and grade. The views already cut ECL by grade and state.
-- utPLSQL unit tests for the packages, and a GitHub Actions workflow that starts the Oracle container and runs the suite on every push.
-- PD term structures by vintage in place of the constant hazard.
+- PD term structures by loan age inside the engine, in place of the constant hazard. The [validation](docs/model_validation.md) already measures the factors and the likely ECL effect.
+- An out-of-time test for 60-month loans, which the 2015 test set doesn't contain.
+- utPLSQL unit tests for the packages, and a CI job that starts the Oracle container. CI currently runs only the checks that need no database.

@@ -218,3 +218,11 @@ With these in place, the Phase 11 check "floor_applied is Y exactly where the fl
 
   The only change is the model version, which is a training timestamp.
 - Empty `.gitkeep` placeholders were removed from folders that now hold files (`db/packages`, `db/seed`, `db/triggers`, `tests`). The git-ignored folders under `data/`, `reports/`, `logs/` and `models/` keep theirs, so a fresh clone has them.
+
+## D-026 · After the build · Model validation without the database
+
+- **Added:** `python/validate_model.py`, which writes `docs/model_validation.md`, with its maths in `python/ecl/validation.py` and a whole-book ECL in `python/ecl/ecl_vector.py`. It reads the processed files and exported reports only.
+- **The engine and its results are unchanged.** The backtest shows the constant-hazard PD is too high for new loans and too low for older ones. Putting age factors into the engine would change every published number, so it is reported as a sensitivity and left as the next step.
+- **Only up-to-date loans count in the backtest.** A first version also counted loans that had already stopped paying, and showed actual defaults at almost twice the prediction at 12 months. The engine handles late loans through DPD multipliers and staging, so including them would have overstated the gap.
+- **The default date is inferred** as 4 months after the last payment, because the file has none. The ECL effect is shown for 3, 4 and 5 months, since it depends heavily on this.
+- **CI runs the checks that need no database:** the offline tests, the XSD check and `shellcheck`.
