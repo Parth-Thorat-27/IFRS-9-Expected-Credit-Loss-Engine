@@ -23,13 +23,17 @@ from html import escape
 import pandas as pd
 
 from ecl import svgchart
-from ecl.config import REPORTS_DIR
+from ecl.config import IS_DEMO, REPORTS_DIR
 from ecl.db import connect, read_frame
 from ecl.log import get_logger
 
 log = get_logger("make_report")
 
 STAGE_COLORS = {1: "var(--series-1)", 2: "var(--series-2)", 3: "var(--series-3)"}
+DEMO_BANNER = '<p class="demo">Synthetic demo data: every loan in this report is made up.</p>'
+ABOUT_THE_DATA = ("every loan is synthetic (scripts/demo.sh)." if IS_DEMO else
+                  "months after March 2019 are simulated, and the RBI rules are applied to US Lending Club data as "
+                  "an exercise.")
 STAGE_NAMES = {1: "Stage 1", 2: "Stage 2", 3: "Stage 3"}
 
 
@@ -209,7 +213,7 @@ figcaption { font-weight:600; font-size:14px; margin-bottom:6px; }
 svg.chart { width:100%; height:auto; display:block; overflow:visible; }
 svg .grid { stroke:var(--grid); stroke-width:1; }
 svg .axis { stroke:var(--axis); stroke-width:1; }
-svg .tick { fill:var(--muted); font-size:11px; font-variant-numeric:tabular-nums; }
+svg .tick { fill:var(--muted); font-size:10px; font-variant-numeric:tabular-nums; }
 svg .value, svg .label { fill:var(--ink-2); font-size:12px; }
 svg .line { fill:none; stroke-width:2; stroke-linejoin:round; stroke-linecap:round; }
 svg .dot { stroke:var(--surface-1); stroke-width:2; }
@@ -234,6 +238,7 @@ tr.check td { color:var(--ink-2); }
 .tip-key { width:12px; height:2px; border-radius:1px; display:inline-block; }
 .tip-row span:last-child { color:var(--ink-2); }
 footer { color:var(--muted); font-size:13px; margin-top:24px; }
+.demo { border:1px solid var(--axis); border-radius:8px; padding:10px 14px; font-weight:600; }
 """
 
 
@@ -266,11 +271,10 @@ def build(rd: date) -> str:
             f'<meta name="viewport" content="width=device-width, initial-scale=1">'
             f"<title>ECL report {rd:%Y-%m-%d}</title><style>{CSS}</style></head><body><main>"
             f"<header><h1>IFRS 9 expected credit loss · {month(rd)}</h1>"
-            f"<p>Reporting date {rd:%Y-%m-%d}. Data: {escape(sources)}. PD model {escape(model)}.</p></header>"
+            f"<p>Reporting date {rd:%Y-%m-%d}. Data: {escape(sources)}. PD model {escape(model)}.</p>{DEMO_BANNER if IS_DEMO else ''}</header>"
             f"{body}"
             f"<footer>Generated {datetime.now():%Y-%m-%d %H:%M} by python/make_report.py. A learning and portfolio "
-            "project, not production software: months after March 2019 are simulated, and the RBI rules are applied to "
-            "US Lending Club data as an exercise.</footer>"
+            f"project, not production software: {ABOUT_THE_DATA}</footer>"
             f'</main><div id="tip" role="status" hidden></div><script>{svgchart.TOOLTIP_SCRIPT}</script></body></html>')
 
 

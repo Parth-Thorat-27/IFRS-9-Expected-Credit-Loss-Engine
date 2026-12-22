@@ -7,7 +7,6 @@ the real file at the end, so the engine is never left with test values.
 """
 from __future__ import annotations
 
-from decimal import Decimal
 from pathlib import Path
 
 import oracledb

@@ -18,6 +18,14 @@ from ecl.db import connect  # noqa: E402  (needs the path above)
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "slow: runs the real monthly batch (minutes); skip with -m 'not slow'")
+    config.addinivalue_line("markers", "db: needs the Oracle container (set automatically); skip with -m 'not db'")
+
+
+def pytest_collection_modifyitems(items):
+    """Mark every test that uses the database, directly or through a fixture."""
+    for item in items:
+        if "conn" in item.fixturenames:
+            item.add_marker(pytest.mark.db)
 
 
 @pytest.fixture(scope="session")

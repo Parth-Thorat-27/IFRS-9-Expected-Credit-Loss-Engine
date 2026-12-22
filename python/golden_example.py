@@ -10,7 +10,7 @@ Usage: python python/golden_example.py
 from __future__ import annotations
 
 from ecl import ecl_math, markdown
-from ecl.config import DOCS_DIR
+from ecl.config import ROOT_DIR
 from ecl.pd import monthly_hazard
 
 B, RATE, N, PD, LGD = 10_000.0, 0.12, 24, 0.05, 0.80
@@ -57,7 +57,7 @@ def golden_block() -> str:
 
 
 def main() -> None:
-    path = DOCS_DIR / "methodology.md"
+    path = ROOT_DIR / "docs" / "methodology.md"  # pure maths, so the same in a demo
     text = path.read_text(encoding="utf-8")
     head, rest = text.split(START, 1)
     _, tail = rest.split(END, 1)

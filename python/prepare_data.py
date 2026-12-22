@@ -18,7 +18,7 @@ import numpy as np
 import pandas as pd
 
 from ecl import features, markdown
-from ecl.config import DOCS_DIR, PROCESSED_DIR, RAW_DIR, load_settings
+from ecl.config import PROCESSED_DIR, RAW_DIR, load_settings, write_doc
 from ecl.log import get_logger
 
 log = get_logger("prepare_data")
@@ -170,7 +170,7 @@ def to_output(df: pd.DataFrame, columns: list[str]) -> pd.DataFrame:
     return out
 
 
-def write_profile(path: Path, raw_path: Path, statuses: pd.Series, dev_all: pd.DataFrame,
+def write_profile(raw_path: Path, statuses: pd.Series, dev_all: pd.DataFrame,
                   dev: pd.DataFrame, book: pd.DataFrame, live_stats: dict,
                   base: pd.Timestamp, base_source: str, settings: dict) -> None:
     def pct(x: float) -> str:
@@ -234,7 +234,7 @@ def write_profile(path: Path, raw_path: Path, statuses: pd.Series, dev_all: pd.D
             right=[1, 2, 3]),
         "",
     ]
-    path.write_text("\n".join(lines), encoding="utf-8", newline="\n")
+    write_doc("data_profile.md", "\n".join(lines))
 
 
 def main() -> None:
@@ -280,7 +280,7 @@ def main() -> None:
     dev_path, base_path = PROCESSED_DIR / "loans_dev.csv", PROCESSED_DIR / "portfolio_base.csv"
     to_output(dev, DEV_COLUMNS).to_csv(dev_path, index=False, date_format="%Y-%m-%d", lineterminator="\n")
     to_output(book, BASE_COLUMNS).to_csv(base_path, index=False, date_format="%Y-%m-%d", lineterminator="\n")
-    write_profile(DOCS_DIR / "data_profile.md", raw_path, statuses, dev_all, dev, book, live_stats,
+    write_profile(raw_path, statuses, dev_all, dev, book, live_stats,
                   base, base_source, settings)
 
     log.info("dev set: %d of %d eligible closed loans, default rate %.4f -> %s",

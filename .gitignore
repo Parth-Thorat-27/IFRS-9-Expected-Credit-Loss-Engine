@@ -21,12 +21,14 @@ logs/*
 # Model binaries are rebuilt by train_pd_model.py; the metadata JSON is committed.
 models/*.joblib
 models/*.pkl
+models/demo/
 
 # Python
 .venv/
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.ruff_cache/
 
 # Editors and OS
 .vscode/
