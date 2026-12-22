@@ -1,0 +1,13 @@
+# Tool settings only: the project is run from its folder, not installed.
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 130
+target-version = "py311"
+
+[tool.ruff.lint]
+# F: unused or undefined names. E9: syntax errors. B: likely bugs. W: whitespace.
+select = ["F", "E9", "B", "W"]
+# B905 wants strict= on every zip(). Here the lengths match by construction.
+ignore = ["B905"]
