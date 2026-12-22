@@ -11,11 +11,13 @@
     <setting name="LGD_MIN_DEFAULTS" value="500" description="Defaults needed for a grade-level LGD"/>
     <setting name="DQ_MAX_REJECT_SHARE" value="0.01" description="Batch fails above this share of rejected rows"/>
   </settings>
+  <!-- Checked by python/backtest_ecl.py against 12-month PDs from the roll rates.
+       The specification's 2.0 / 3.5 / 6.0 were far too low (docs/decisions.md, D-029). -->
   <dpdMultipliers>
     <band fromDpd="0" toDpd="0" multiplier="1.0"/>
-    <band fromDpd="1" toDpd="30" multiplier="2.0"/>
-    <band fromDpd="31" toDpd="60" multiplier="3.5"/>
-    <band fromDpd="61" toDpd="90" multiplier="6.0"/>
+    <band fromDpd="1" toDpd="30" multiplier="4.0"/>
+    <band fromDpd="31" toDpd="60" multiplier="8.0"/>
+    <band fromDpd="61" toDpd="90" multiplier="13.0"/>
   </dpdMultipliers>
   <scenarios>
     <scenario code="BASE" weight="0.60" pdMultiplier="1.00"/>

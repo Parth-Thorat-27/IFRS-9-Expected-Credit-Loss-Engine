@@ -172,6 +172,41 @@ COMMENT ON COLUMN v_ecl_input.pd_12m IS 'Measurement PD before scenarios: 1 in S
 COMMENT ON COLUMN v_ecl_input.pd_cap IS 'PD_CAP from the parameters; scenario PDs are capped at it too.';
 COMMENT ON COLUMN v_ecl_input.floor_rate IS 'RBI floor rate for the loan''s stage, restructured status and time in Stage 3.';
 
+------------------------------------------------------------------ V_ROLL_RATE
+-- What really happened to each arrears band by the next month-end. Bands are
+-- the ones the DPD multipliers are defined on, so the multipliers can be
+-- checked against observed behaviour (python/backtest_ecl.py).
+-- DEFAULT = the Stage 3 conditions. EXITED = not on the next clean snapshot:
+-- repaid, written off, or (about 0.1% of rows) rejected by data quality.
+CREATE OR REPLACE VIEW v_roll_rate AS
+WITH dates AS (
+  SELECT reporting_date, LEAD(reporting_date) OVER (ORDER BY reporting_date) AS next_date
+    FROM (SELECT DISTINCT reporting_date FROM loan_snapshot)
+),
+banded AS (
+  SELECT s.reporting_date, s.loan_id, s.balance,
+         CASE WHEN s.dpd > c.stage3_dpd OR s.loan_status = 'Default' THEN 'DEFAULT'
+              ELSE b.from_dpd || '-' || b.to_dpd END AS band
+    FROM loan_snapshot s
+    CROSS JOIN (SELECT setting_value AS stage3_dpd FROM param_setting WHERE setting_name = 'STAGE3_DPD') c
+    LEFT JOIN param_dpd_multiplier b ON s.dpd BETWEEN b.from_dpd AND b.to_dpd
+)
+SELECT d.reporting_date, d.next_date, f.band AS from_band, NVL(t.band, 'EXITED') AS to_band,
+       COUNT(*) AS loans, SUM(f.balance) AS balance
+  FROM dates d
+  JOIN banded f      ON f.reporting_date = d.reporting_date
+  LEFT JOIN banded t ON t.reporting_date = d.next_date AND t.loan_id = f.loan_id
+ WHERE d.next_date IS NOT NULL
+ GROUP BY d.reporting_date, d.next_date, f.band, NVL(t.band, 'EXITED');
+
+COMMENT ON TABLE v_roll_rate IS 'Observed monthly roll rates: loans by arrears band at one month-end and at the next.';
+COMMENT ON COLUMN v_roll_rate.reporting_date IS 'Month-end the loans start from.';
+COMMENT ON COLUMN v_roll_rate.next_date IS 'The following month-end on file.';
+COMMENT ON COLUMN v_roll_rate.from_band IS 'Days-past-due band at the start (the bands of PARAM_DPD_MULTIPLIER) or DEFAULT.';
+COMMENT ON COLUMN v_roll_rate.to_band IS 'Band at the next month-end, DEFAULT, or EXITED when the loan is no longer on the book.';
+COMMENT ON COLUMN v_roll_rate.loans IS 'Number of loans.';
+COMMENT ON COLUMN v_roll_rate.balance IS 'Balance at the start, USD.';
+
 ------------------------------------------------------------------ report views
 -- The management reports read these. All amounts are USD; coverage = ECL / balance.
 
