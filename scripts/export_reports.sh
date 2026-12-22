@@ -15,9 +15,9 @@ RD="${1:-}"
 [[ "$RD" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || die 2 "usage: scripts/export_reports.sh YYYY-MM-DD"
 stamp="${RD//-/}"
 out="$ROOT_DIR/reports/$stamp"
-# SPOOL can't create folders, so the host makes it; the container sees it
-# at once through the bind mount.
-mkdir -p "$out"
+# SPOOL can't create folders, so the host makes it (writable by the container's
+# oracle user); the container sees it at once through the bind mount.
+container_can_write "reports/$stamp"
 
 run_sql ECL db/reports/export_ecl_detail.sql "$RD" "$stamp"
 run_sql ECL db/reports/export_views.sql "$RD" "$stamp"

@@ -40,6 +40,7 @@ usage() { sed -n '2,13p' "$0"; }
 
 step_preflight() {
   wait_for_db 120
+  container_can_write logs reports
   local stamp="${RD//-/}" f
   for f in "loan_snapshot_$stamp.csv" "control_$stamp.csv"; do
     if [[ ! -f "$INCOMING/$f" && -f "$ARCHIVE/$f.gz" ]]; then

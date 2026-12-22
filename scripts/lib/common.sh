@@ -8,6 +8,7 @@
 #   require_env    stop early, with a clear message, when a setting is missing
 #   run_sql        SQL*Plus inside the Oracle container through `docker exec`
 #   wait_for_db    block until the ECL account can really log in
+#   container_can_write   let the container's oracle user write to a mounted folder
 #   ROOT_DIR, PYTHON and every value from .env
 #
 # Strict mode is switched on here so every script fails the same way:
@@ -77,10 +78,14 @@ if [[ -f "$ROOT_DIR/.env" ]]; then
   # set -a exports everything the file defines, so docker, Python and child
   # scripts all see the same values. tr drops Windows line endings in case the
   # file was saved by a Windows editor ("ECL\r" is not a valid user name).
+  # ECL_PROFILE is the exception: scripts/demo.sh sets it for its child scripts,
+  # and that choice must win over the file (as it does in python/ecl/config.py).
+  _profile="${ECL_PROFILE:-}"
   set -a
   # shellcheck disable=SC1090,SC1091
   source <(tr -d '\r' <"$ROOT_DIR/.env")
   set +a
+  if [[ -n "$_profile" ]]; then export ECL_PROFILE="$_profile"; fi
 fi
 ORACLE_CONTAINER="${ORACLE_CONTAINER:-ecl-oracle}"
 ORACLE_SERVICE="${ORACLE_SERVICE:-FREEPDB1}"
@@ -106,6 +111,28 @@ else
   PYTHON="$(command -v python3 || command -v python || echo python3)"
 fi
 export PYTHON
+
+# ---------------------------------------------------------------------------
+# Folders the container writes to
+# ---------------------------------------------------------------------------
+# container_can_write <folder>...   (paths relative to the project root)
+#
+# Inside the container Oracle runs as its own user (oracle, uid 54321). It
+# writes external-table logs to logs/ and SPOOLs the CSV exports to reports/.
+# Docker Desktop ignores ownership on mounted folders, but on Linux and WSL the
+# real permissions apply: a folder only its owner can write to makes the first
+# external table fail with ORA-29913 / KUP-04005. Opening up just these
+# folders avoids running the container as root or changing who owns the files.
+container_can_write() {
+  local dir
+  for dir in "$@"; do
+    mkdir -p "$ROOT_DIR/$dir"
+    if ! docker exec "$ORACLE_CONTAINER" test -w "/opt/ecl/$dir"; then
+      chmod a+rwx "$ROOT_DIR/$dir" \
+        || die "the container can't write to $dir/ and its permissions can't be changed; run: sudo chmod a+rwx $dir"
+    fi
+  done
+}
 
 # ---------------------------------------------------------------------------
 # SQL*Plus

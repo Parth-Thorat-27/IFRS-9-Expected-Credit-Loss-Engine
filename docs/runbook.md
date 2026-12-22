@@ -84,6 +84,17 @@ KUP-04040: file loan_snapshot_20191031.csv in ECL_INCOMING_DIR not found
 **Cause:** the file isn't where Oracle looks. Either the name is wrong (it must be `loan_snapshot_YYYYMMDD.csv` and `control_YYYYMMDD.csv` for the reporting date), the file is missing (archived by an earlier run, see Restarting), or the container can't see the mounted folder. Oracle reads `/opt/ecl/data/incoming` inside the container, which `docker-compose.yml` mounts from `data/incoming`.
 **Fix:** compare `ls data/incoming` with `docker exec ecl-oracle ls /opt/ecl/data/incoming`. If the container's list is empty or different, the bind mount is broken. Check the Docker Desktop file sharing settings and run `docker compose up -d` from the project folder. Then rerun from `load_snapshot`.
 
+### The container can't write to `logs/` or `reports/` (Linux, WSL)
+
+```
+ORA-29913: error while processing ODCIEXTTABLEOPEN routine
+ORA-29400: data cartridge error
+KUP-04005: error while accessing file /opt/ecl/logs/ext_loan_dev.log
+```
+
+**Cause:** inside the container Oracle runs as its own user (`oracle`, uid 54321). Docker Desktop ignores ownership on mounted folders, but Linux doesn't, so a folder only you can write to stops the external tables' log files and the CSV exports.
+**Fix:** the scripts check this first and run `chmod a+rwx` on `logs/` and `reports/` when they need to (`container_can_write` in `scripts/lib/common.sh`). If they can't change the folder, for example because another user owns it, they stop and print the `sudo chmod` command to run.
+
 ### Permission denied on a directory object
 
 ```
@@ -91,7 +102,7 @@ ORA-06564: Object ECL_INCOMING_DIR does not exist or is not accessible to the us
 ```
 
 **Cause:** the ECL account lacks the grant on the directory object, or the directory was never created. `db/00_directories.sql` creates the four directory objects as SYSTEM and grants READ (and WRITE on `ECL_LOG_DIR`). An `ORA-29913` whose `KUP-` line says a file can't be opened or written points to folder permissions instead. The `oracle` user inside the container must be able to read `data/incoming` and write `logs/`.
-**Fix:** run `scripts/setup_db.sh` on an empty schema, or run the `GRANT` lines from `db/00_directories.sql` as SYSTEM. Check with `SELECT * FROM all_tab_privs WHERE table_name LIKE 'ECL%DIR'`. On a Linux host, make `data/incoming` readable and `logs/` writable for the container's user. Then rerun from `load_snapshot`.
+**Fix:** run `scripts/setup_db.sh` on an empty schema, or run the `GRANT` lines from `db/00_directories.sql` as SYSTEM. Check with `SELECT * FROM all_tab_privs WHERE table_name LIKE 'ECL%DIR'`. On a Linux host, make `data/incoming` readable for the container's user. Then rerun from `load_snapshot`.
 
 ### Control total mismatch
 
