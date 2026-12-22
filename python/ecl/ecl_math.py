@@ -18,6 +18,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import numpy as np
+
 from ecl.pd import monthly_hazard
 
 
@@ -69,3 +71,26 @@ def final_ecl(weighted: float, floor_rate: float, balance: float) -> tuple[float
     floor_amount = cents(floor_rate * balance)
     model = cents(weighted)
     return floor_amount, max(model, floor_amount), "Y" if floor_amount > model else "N"
+
+
+def book_losses(balance, annual_rate, remaining, horizon, pd_12m, lgd, discounted: bool = True) -> np.ndarray:
+    """Expected loss of many performing loans at once, one value per loan.
+
+    The same month-by-month sum as schedule(), on a loans x months grid. Used
+    to re-perform a whole month's ECL outside Oracle (backtest_ecl.py) and to
+    compare expected with realised losses, which are not discounted
+    (validate_model.py).
+    """
+    balance, rate, remaining, horizon, pd_12m, lgd = (
+        np.asarray(a, dtype=float)[:, None] for a in (balance, annual_rate, remaining, horizon, pd_12m, lgd))
+    t = np.arange(1, int(horizon.max(initial=0)) + 1)[None, :]
+    r = rate / 12
+    with np.errstate(divide="ignore", invalid="ignore"):
+        growth = (1 + r) ** (t - 1)
+        payment = balance * r / (1 - (1 + r) ** -remaining)
+        ead = np.where(r == 0, balance * (1 - (t - 1) / remaining), balance * growth - payment * (growth - 1) / r)
+    h = monthly_hazard(pd_12m)
+    loss = (1 - h) ** (t - 1) * h * lgd * np.maximum(ead, 0)
+    if discounted:
+        loss = loss * (1 + r) ** -t
+    return np.where(t <= horizon, loss, 0.0).sum(axis=1)

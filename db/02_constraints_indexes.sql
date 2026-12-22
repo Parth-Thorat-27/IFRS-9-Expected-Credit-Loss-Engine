@@ -115,6 +115,8 @@ ALTER TABLE param_audit          ADD CONSTRAINT ck_param_audit_action CHECK (act
 ------------------------------------------------------------------ checks: model and batch
 ALTER TABLE model_registry ADD CONSTRAINT ck_model_features CHECK (features IS JSON);
 ALTER TABLE model_registry ADD CONSTRAINT ck_model_active   CHECK (active_flag IN ('Y', 'N'));
+-- A slope of zero or less would flatten or reverse the model's ranking.
+ALTER TABLE model_registry ADD CONSTRAINT ck_model_calib    CHECK (calib_slope > 0);
 ALTER TABLE model_registry ADD CONSTRAINT ck_model_auc      CHECK (auc_test BETWEEN 0 AND 1);
 ALTER TABLE batch_run      ADD CONSTRAINT ck_batch_run_status CHECK (status IN ('RUNNING', 'SUCCESS', 'FAILED'));
 
