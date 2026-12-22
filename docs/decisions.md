@@ -218,3 +218,40 @@ With these in place, the Phase 11 check "floor_applied is Y exactly where the fl
 
   The only change is the model version, which is a training timestamp.
 - Empty `.gitkeep` placeholders were removed from folders that now hold files (`db/packages`, `db/seed`, `db/triggers`, `tests`). The git-ignored folders under `data/`, `reports/`, `logs/` and `models/` keep theirs, so a fresh clone has them.
+
+# After the build: hardening
+
+The 14 phases built what the spec asked for. These entries come from going back
+over the result as a sceptical reviewer would. Figures marked *synthetic* come
+from `scripts/demo.sh`, where every loan is made up.
+
+## D-026 · Linux: the container couldn't write its own logs
+
+- **Found:** the first run on a Linux host stopped in `load_history.sh` with `ORA-29913` / `KUP-04005`. The project had only ever run on Docker Desktop, which ignores who owns a mounted folder. On Linux the container's `oracle` user (uid 54321) can't write to `logs/` or `reports/` when they belong to the host user.
+- **Done:** `container_can_write` in `scripts/lib/common.sh` tests each folder from inside the container and opens up only those two when needed. Running the container as root would also have worked, but it gives the database more rights than it needs.
+
+## D-027 · One command, no download: the synthetic demo
+
+- **Problem:** seeing the project run needed a 1.4 GB Kaggle download. Few reviewers would bother, and CI can't.
+- **Done:** `python/make_demo_data.py` writes a raw file in Lending Club's own format (60,000 closed and 12,000 open loans). `scripts/demo.sh` runs everything on it, from an empty checkout to the reports. Nothing downstream knows the difference, so the demo exercises the same code as the real run.
+- **Kept apart from real results.** `ECL_PROFILE=demo` sends generated docs and the model to git-ignored folders, puts a banner on every report, and makes `readme_results.py` refuse to run. This came from a mistake: the first demo run overwrote the committed model report with made-up numbers.
+- `demo.sh` stops if a schema or processed data is already there, unless it is given `--reset`.
+
+## D-028 · PD recalibration, and a validation report that can fail
+
+- **Spec:** train on issues up to 2014, test on 2015, report the gap.
+- **Problem:** the model predicted 12.63% on the 2015 loans against 14.82% observed. The report said a production model would be recalibrated, and then used the low PDs for the provision anyway.
+- **Done:** the 2015 loans are split. January to June refits an intercept and a slope on the log-odds, and July to December is the test. The ranking can't change, only the level. *Synthetic* run: mean predicted PD on the test loans went from 17.06% to 19.63%, against 19.97% observed. The AUC was 0.6734 before and after.
+- **`python/validate_model.py`** checks ranking, a gradient-boosting challenger, level by grade (Jeffreys), stability (PSI), and expected against realised loss split into PD, EAD and LGD. The limits are set in the script and a failed test is printed as failed. On the *synthetic* data two of the seven fail. Grade D is still too low. Expected loss is 0.87 of realised, because the constant hazard assumes defaults come later than they do, when less is owed.
+
+## D-029 · DPD multipliers raised from 2 / 3.5 / 6 to 4 / 8 / 13
+
+- **Spec:** 2.0, 3.5 and 6.0 for loans 1-30, 31-60 and 61-90 days late, given as illustrative.
+- **Found:** the project contradicted itself. Its own roll-rate matrix sends most loans that are 61-90 days late into default within a year (89% on the *synthetic* run), while the engine used 64% for them. For 1-30 days it was 31% against 17%, for 31-60 days 68% against 36%.
+- **Done:** `V_ROLL_RATE` measures the roll rates, and `python/backtest_ecl.py` turns them into 12-month PDs and the multipliers they imply: 3.6, 7.4 and 12.2. The parameters are those rounded up. On the *synthetic* September book this raised the provision by 11%, from $5.81M to $6.45M.
+- **What it doesn't show:** the months after March 2019 are simulated from that same matrix. The change makes the engine agree with its own book. Real borrowers could behave differently. The implied multipliers also depend on the PD model's level, so they need checking again whenever the model or the data changes; `tests/test_backtest.py` does that.
+
+## D-030 · CI on every push
+
+- `.github/workflows/ci.yml` has two jobs. `checks` lints the Python and bash, validates the parameter XML and runs the tests that need no database. `pipeline` starts the real Oracle image, runs `scripts/demo.sh` from a clean checkout, then the full test suite, and checks that the generated data dictionary and worked example match the code.
+- Tests that use the database get the `db` marker automatically in `tests/conftest.py`, so `pytest -m "not db"` runs without Docker.
