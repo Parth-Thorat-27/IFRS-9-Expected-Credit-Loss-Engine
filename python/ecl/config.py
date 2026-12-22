@@ -28,6 +28,7 @@ IS_DEMO = PROFILE == "demo"
 CONFIG_DIR = ROOT_DIR / "config"
 DATA_DIR = ROOT_DIR / "data"
 RAW_DIR = DATA_DIR / "raw"
+RAW_FILE = RAW_DIR / ("demo_accepted_loans.csv" if IS_DEMO else "accepted_2007_to_2018Q4.csv")
 PROCESSED_DIR = DATA_DIR / "processed"
 INCOMING_DIR = DATA_DIR / "incoming"
 REPORTS_DIR = ROOT_DIR / "reports"

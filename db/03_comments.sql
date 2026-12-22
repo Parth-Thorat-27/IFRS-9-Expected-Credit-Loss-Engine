@@ -259,7 +259,7 @@ COMMENT ON COLUMN param_audit.changed_by IS 'Database session user that made the
 COMMENT ON COLUMN param_audit.changed_ts IS 'When the change was made.';
 
 ------------------------------------------------------------------ model and batch
-COMMENT ON TABLE model_registry IS 'Each trained PD model: data periods, recalibration, out-of-time test metrics, features and saved artifact.';
+COMMENT ON TABLE model_registry IS 'Each trained PD model: data periods, out-of-time test metrics, features and saved artifact.';
 COMMENT ON COLUMN model_registry.model_version IS 'Model version, e.g. PD_LR_20261013_1.';
 COMMENT ON COLUMN model_registry.algorithm IS 'Model type and key settings.';
 COMMENT ON COLUMN model_registry.train_from IS 'First issue month in the training data.';
@@ -270,13 +270,7 @@ COMMENT ON COLUMN model_registry.train_rows IS 'Training loans.';
 COMMENT ON COLUMN model_registry.test_rows IS 'Test loans.';
 COMMENT ON COLUMN model_registry.train_default_rate IS 'Observed default rate in training.';
 COMMENT ON COLUMN model_registry.test_default_rate IS 'Observed default rate in the test set.';
-COMMENT ON COLUMN model_registry.test_mean_pd IS 'Mean predicted term PD on the test set after recalibration (compare with test_default_rate).';
-COMMENT ON COLUMN model_registry.test_mean_pd_raw IS 'The same mean before recalibration.';
-COMMENT ON COLUMN model_registry.calib_from IS 'First issue month in the recalibration sample (after training, before the test).';
-COMMENT ON COLUMN model_registry.calib_to IS 'Last issue month in the recalibration sample.';
-COMMENT ON COLUMN model_registry.calib_rows IS 'Loans in the recalibration sample.';
-COMMENT ON COLUMN model_registry.calib_intercept IS 'Recalibration intercept a in logit(PD) = a + b x logit(model PD).';
-COMMENT ON COLUMN model_registry.calib_slope IS 'Recalibration slope b; positive, so the model''s ranking is unchanged.';
+COMMENT ON COLUMN model_registry.test_mean_pd IS 'Mean predicted term PD on the test set (compare with test_default_rate for calibration).';
 COMMENT ON COLUMN model_registry.auc_train IS 'Area under the ROC curve on the training data.';
 COMMENT ON COLUMN model_registry.auc_test IS 'Area under the ROC curve on the out-of-time test data.';
 COMMENT ON COLUMN model_registry.gini_test IS 'Gini on the test data = 2 x AUC - 1.';

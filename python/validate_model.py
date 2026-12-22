@@ -1,242 +1,294 @@
-"""Validate the PD and LGD models the way an independent validator would, and
-write docs/validation_report.md.
+"""Validate the PD model and the ECL engine from files, without the database.
 
-Everything is measured on loans issued Jul-Dec 2015, which neither the model
-nor its recalibration has seen:
+  1. Refit the PD model from data/processed/loans_dev.csv and check that it
+     reproduces the metrics in models/pd_model.json.
+  2. Bootstrap interval for the AUC, a gradient-boosting challenger, a simple
+     recalibration, and PSI from training to the test vintage and live book.
+  3. Backtest the 12-month PD by loan age: a direct test of constant hazard.
+  4. Recalculate every exported month in Python and compare it to the engine.
+  5. Price the backtest finding on the real March 2019 book.
 
-  1. Ranking: AUC with a confidence interval, against a gradient-boosting
-     challenger on the same features.
-  2. Level: predicted PD against observed defaults by grade, with the Jeffreys
-     test, before and after recalibration.
-  3. Stability: PSI of the score and of each feature.
-  4. Dollars: expected loss (PD x EAD x LGD) against the loss that happened,
-     split into its three parts.
+Nothing here changes the engine or its results. Writes
+docs/model_validation.md and docs/img/pd_backtest.svg.
 
-Run it after train_pd_model.py. Usage: python python/validate_model.py
+Usage: python python/validate_model.py
+Needs data/raw, data/processed and reports/*/ecl_detail.csv from a full run.
 """
 from __future__ import annotations
 
 import json
-from datetime import date
+import re
 
-import joblib
 import numpy as np
 import pandas as pd
+from lxml import etree
 from sklearn.ensemble import HistGradientBoostingClassifier
-from sklearn.metrics import roc_auc_score
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import brier_score_loss, roc_auc_score
 
-from ecl import ecl_math, features, markdown
-from ecl.config import write_doc
-from ecl.db import connect, read_frame
+from ecl import ecl_vector, features, markdown, validation
+from ecl.config import CONFIG_DIR, DOCS_DIR, MODELS_DIR, PROCESSED_DIR, RAW_FILE, REPORTS_DIR, write_doc
 from ecl.log import get_logger
 from ecl.pd import term_to_12m
-from ecl.validation import auc_interval, jeffreys_p_value, psi
-from train_pd_model import DEV_SQL, MASTER_SQL, METADATA_FILE, MODEL_FILE, X_COLUMNS, split_by_issue_date, window
+from train_pd_model import X_COLUMNS, build_pipeline
 
 log = get_logger("validate_model")
 
-LOSS_COLUMNS_SQL = "SELECT loan_id, total_rec_prncp, recoveries, collection_recovery_fee FROM loan_dev"
-# Acceptance limits, set before looking at results. They are common practice, not regulation.
-MAX_LEVEL_GAP = 0.005          # mean PD within 0.5 points of the observed default rate
-MAX_AUC_DROP = 0.03            # training to test
-MAX_CHALLENGER_GAIN = 0.02     # a more complex model must beat this to be worth it
-MAX_PSI = 0.10
-LOSS_RATIO_RANGE = (0.90, 1.10)
-JEFFREYS_LEVEL = 0.05
+BASE_MONTH = "20190331"      # the one real month-end; later months are simulated
+DEFAULT_LAG = 4              # last payment, a missed due date a month later, then 90 days
+LAGS = (3, 4, 5)
+AGES_36 = (0, 3, 6, 9, 12, 18, 24)
+AGES_60 = (0, 6, 12, 18, 24, 30, 36, 42, 48)
 
 
 def pct(x: float) -> str:
     return f"{x:.2%}"
 
 
-def usd(x: float) -> str:
-    return f"${x / 1e6:,.1f}M"
+def load_dev() -> pd.DataFrame:
+    dev = features.add_derived_features(pd.read_csv(PROCESSED_DIR / "loans_dev.csv"))
+    dev["issue_d"] = pd.to_datetime(dev["issue_d"])
+    # The database returns loans in load order; a fixed order keeps the refit repeatable.
+    dev = dev.sort_values("loan_id").reset_index(drop=True)
+    dev["year"] = dev["issue_d"].dt.year
+    # last_pymnt_d is known only after the loan has run. It dates the outcome
+    # here and is never a model input.
+    paid = pd.read_csv(RAW_FILE, usecols=["id", "last_pymnt_d"], dtype=str)
+    paid = paid[paid["id"].str.fullmatch(r"\d+", na=False)]
+    last = pd.to_datetime(dev["loan_id"].map(dict(zip(paid["id"].astype("int64"), paid["last_pymnt_d"]))),
+                          format="%b-%Y")
+    # No last payment means the borrower never paid: age 0.
+    dev["last_paid_age"] = ((last.dt.year - dev["year"]) * 12 + last.dt.month - dev["issue_d"].dt.month).fillna(0)
+    return dev
 
 
-def challenger_auc(train: pd.DataFrame, test: pd.DataFrame) -> float:
-    """Gradient boosting on the same features: how much ranking power does a straight-line model leave behind?"""
-    def prepare(df):
-        x = df[X_COLUMNS].copy()
-        for col in features.CATEGORICAL_FEATURES:
-            x[col] = pd.Categorical(features.to_category_strings(df[[col]])[col], categories=levels[col])
+def challenger(train: pd.DataFrame, test: pd.DataFrame) -> np.ndarray:
+    # Missing becomes its own category, exactly as in the model in use.
+    text = features.to_category_strings
+    levels = {c: sorted(v.unique()) for c, v in text(train[features.CATEGORICAL_FEATURES]).items()}
+
+    def prepare(frame):
+        x = frame[X_COLUMNS].copy()
+        for c, values in text(frame[features.CATEGORICAL_FEATURES]).items():
+            # A category never seen in training counts as missing data.
+            x[c] = pd.Categorical(values.where(values.isin(levels[c])), categories=levels[c])
         return x
-
-    levels = {c: sorted(features.to_category_strings(train[[c]])[c].unique()) for c in features.CATEGORICAL_FEATURES}
-    model = HistGradientBoostingClassifier(categorical_features="from_dtype", max_iter=200, learning_rate=0.06,
-                                           max_leaf_nodes=15, early_stopping=True, random_state=42)
-    model.fit(prepare(train), train["default_flag"])
-    return float(roc_auc_score(test["default_flag"], model.predict_proba(prepare(test))[:, 1]))
+    model = HistGradientBoostingClassifier(learning_rate=0.05, max_iter=300, l2_regularization=1.0,
+                                           early_stopping=True, categorical_features="from_dtype", random_state=42)
+    return model.fit(prepare(train), train["default_flag"]).predict_proba(prepare(test))[:, 1]
 
 
-def lgd_by_grade(history: pd.DataFrame) -> pd.Series:
-    """PKG_LGD's formula (EAD-weighted, bounded 0-1) on the training window only, so the loss test is out of time."""
-    lost = history[(history["default_flag"] == 1) & (history["ead"] > 0)]
-    return (lost["loss"].groupby(lost["grade"]).sum() / lost["ead"].groupby(lost["grade"]).sum())
+def recalibrated(dev: pd.DataFrame, test: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+    """Train to 2013, fit a logistic recalibration on 2014, apply to 2015: (before, after)."""
+    early, recent = dev[dev["year"] <= 2013], dev[dev["year"] == 2014]
+    model = build_pipeline().fit(early[X_COLUMNS], early["default_flag"])
+
+    def logit(frame):
+        p = model.predict_proba(frame[X_COLUMNS])[:, 1]
+        return p, np.log(p / (1 - p)).reshape(-1, 1)
+    _, x_recent = logit(recent)
+    before, x_test = logit(test)
+    link = LogisticRegression(C=1e6).fit(x_recent, recent["default_flag"])
+    return before, link.predict_proba(x_test)[:, 1]
 
 
-def add_realised_loss(df: pd.DataFrame) -> pd.DataFrame:
-    ead = (df["funded_amnt"] - df["total_rec_prncp"]).clip(lower=0).where(df["default_flag"] == 1, 0.0)
-    net_recovery = df["recoveries"].fillna(0) - df["collection_recovery_fee"].fillna(0)
-    return df.assign(ead=ead, loss=(ead - net_recovery).clip(lower=0, upper=ead).where(df["default_flag"] == 1, 0.0))
+def read_parameters() -> tuple[list[tuple[float, float]], float]:
+    root = etree.parse(str(CONFIG_DIR / "ecl_parameters.xml")).getroot()
+    scenarios = [(float(s.get("weight")), float(s.get("pdMultiplier"))) for s in root.iterfind("scenarios/scenario")]
+    return scenarios, float(root.find("settings/setting[@name='PD_CAP']").get("value"))
 
 
-def loss_backtest(test: pd.DataFrame, pd_term: np.ndarray, lgd: pd.Series) -> pd.DataFrame:
-    """Expected against realised loss at origination, by grade, with the PD, EAD and LGD parts of each."""
-    t = test.assign(pd_term=pd_term, lgd=test["grade"].map(lgd))
-    pd_12m = term_to_12m(t["pd_term"], t["term_months"])
-    args = (t["funded_amnt"], t["int_rate"], t["term_months"], t["term_months"], pd_12m)
-    # Undiscounted, because the realised dollars aren't discounted either.
-    t["expected_loss"] = ecl_math.book_losses(*args, t["lgd"], discounted=False)
-    t["expected_ead"] = ecl_math.book_losses(*args, np.ones(len(t)), discounted=False)
-    g = t.groupby("grade")[["pd_term", "default_flag", "expected_ead", "ead", "expected_loss", "loss"]].sum()
-    g.insert(0, "loans", t.groupby("grade").size())
-    g.loc["Total"] = g.sum()
-    return g
+def read_detail(folder) -> pd.DataFrame:
+    return pd.read_csv(folder / "ecl_detail.csv").rename(columns=str.lower)
+
+
+def replicate(scenarios, pd_cap) -> list[dict]:
+    rows = []
+    for folder in sorted(p for p in REPORTS_DIR.iterdir() if re.fullmatch(r"\d{8}", p.name)):
+        book = read_detail(folder)
+        gap = np.abs(ecl_vector.final_ecl(book, scenarios, pd_cap) - book["ecl_final"].to_numpy())
+        rows.append({"month": f"{pd.Timestamp(folder.name):%b %Y}", "loans": len(book),
+                     "ecl": book["ecl_final"].sum(), "max_gap": round(float(gap.max()), 2)})
+    return rows
+
+
+def price(book, tables, scenarios, pd_cap) -> float:
+    """Final ECL with the seasoning factor on up-to-date Stage 1 and 2 loans."""
+    factor = np.ones(len(book))
+    for term, table in tables.items():
+        rows = ((book["term_months"] == term) & (book["dpd"] == 0) & (book["stage"] < 3)).to_numpy()
+        factor[rows] = validation.factor_at(table, book.loc[rows, "age"])
+    adjusted = validation.adjust_pd(book["pd_12m"], factor)
+    return float(ecl_vector.final_ecl(book, scenarios, pd_cap, adjusted).sum())
+
+
+def write_chart(table: pd.DataFrame, path) -> None:
+    """Static SVG with fixed colours, because GitHub shows it as an image."""
+    left, right, top, bottom, width, height = 56, 640, 62, 300, 780, 350
+    t = table
+    peak = np.ceil(t[["predicted", "actual", "adjusted"]].to_numpy().max() * 100) / 100
+
+    def x(age):
+        return left + (right - left) * age / 24
+
+    def y(v):
+        return bottom - (bottom - top) * v / peak
+    parts = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" font-family="Segoe UI, Arial, sans-serif" font-size="13">',
+             f'<rect width="{width}" height="{height}" fill="#ffffff"/>',
+             '<text x="16" y="24" font-size="16" font-weight="600" fill="#1f2328">Default in the next 12 months, by loan age</text>',
+             '<text x="16" y="43" fill="#59636e">36-month loans issued in 2015, up to date at each age</text>']
+    for v in np.arange(0, peak + 0.001, 0.02):
+        parts.append(f'<line x1="{left}" x2="{right}" y1="{y(v):.1f}" y2="{y(v):.1f}" stroke="#d1d9e0"/>'
+                     f'<text x="{left - 8}" y="{y(v) + 4:.1f}" text-anchor="end" fill="#59636e">{v:.0%}</text>')
+    for age in range(0, 25, 6):
+        parts.append(f'<text x="{x(age):.1f}" y="{bottom + 20}" text-anchor="middle" fill="#59636e">{age}</text>')
+    parts.append(f'<text x="{(left + right) / 2}" y="{bottom + 40}" text-anchor="middle" fill="#59636e">Months since issue</text>')
+    for column, label, colour, dash in (("actual", "Actual", "#1f2328", ""),
+                                        ("adjusted", "Seasoning-adjusted", "#0969da", ' stroke-dasharray="6 4"'),
+                                        ("predicted", "Constant hazard", "#bc4c00", "")):
+        points = " ".join(f"{x(a):.1f},{y(v):.1f}" for a, v in t[column].items())
+        parts.append(f'<polyline points="{points}" fill="none" stroke="{colour}" stroke-width="2.5"{dash}/>'
+                     f'<text x="{right + 8}" y="{y(t[column].iloc[-1]) + 4:.1f}" fill="{colour}">{label}</text>')
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(parts + ["</svg>"]) + "\n", encoding="utf-8", newline="\n")
+
+
+def backtest_rows(table: pd.DataFrame, ages) -> str:
+    return markdown.table(
+        ["Age (months)", "Loans up to date", "Predicted", "Actual", "Actual / predicted", "Adjusted"],
+        [[a, f"{int(r.loans):,}", pct(r.predicted), pct(r.actual), f"{r.actual / r.predicted:.2f}", pct(r.adjusted)]
+         for a in ages if a in table.index for r in [table.loc[a]]], right=[0, 1, 2, 3, 4, 5])
 
 
 def main() -> None:
-    meta = json.loads(METADATA_FILE.read_text(encoding="utf-8"))
-    model = joblib.load(MODEL_FILE)
-    with connect() as conn:
-        dev = features.add_derived_features(read_frame(conn, DEV_SQL).merge(read_frame(conn, LOSS_COLUMNS_SQL)))
-        live = features.add_derived_features(read_frame(conn, MASTER_SQL))
-    dev["issue_d"] = pd.to_datetime(dev["issue_d"])
-    train, _calib, test = split_by_issue_date(add_realised_loss(dev))
+    dev = load_dev()
+    train, test = dev[dev["year"] <= 2014], dev[dev["year"] == 2015]
     y = test["default_flag"].to_numpy()
 
-    raw, final = model.raw_pd(test[X_COLUMNS]), model.predict_proba(test[X_COLUMNS])[:, 1]
-    train_pd, live_pd = model.predict_proba(train[X_COLUMNS])[:, 1], model.predict_proba(live[X_COLUMNS])[:, 1]
+    log.info("refitting the PD model")
+    model = build_pipeline().fit(train[X_COLUMNS], train["default_flag"])
+    dev["pd_term"] = model.predict_proba(dev[X_COLUMNS])[:, 1]
+    dev["pd_12m"] = term_to_12m(dev["pd_term"], dev["term_months"])
+    train, test = dev[dev["year"] <= 2014], dev[dev["year"] == 2015]
+    p = test["pd_term"].to_numpy()
+    auc = roc_auc_score(y, p)
+    stored = json.loads((MODELS_DIR / "pd_model.json").read_text(encoding="utf-8"))["metrics"]["auc_test"]
+    if abs(auc - stored) > 1e-4:
+        raise SystemExit(f"refit AUC {auc:.6f} does not match models/pd_model.json ({stored}): different data or library versions")
+    low, high = validation.bootstrap_auc(y, p)
 
-    # 1. Ranking
-    auc = float(roc_auc_score(y, final))
-    low, high = auc_interval(y, final)
-    auc_train = meta["metrics"]["auc_train"]
-    challenger = challenger_auc(train, test)
-    log.info("AUC %.4f (95%% CI %.4f-%.4f), challenger %.4f", auc, low, high, challenger)
+    log.info("challenger and recalibration")
+    q = challenger(train, test)
+    before, after = recalibrated(dev, test)
 
-    # 2. Level
-    by_grade = (pd.DataFrame({"grade": test["grade"].to_numpy(), "y": y, "raw": raw, "final": final})
-                .groupby("grade").agg(loans=("y", "size"), defaults=("y", "sum"), raw=("raw", "mean"),
-                                      final=("final", "mean"), observed=("y", "mean")))
-    for col in ("raw", "final"):
-        by_grade[f"p_{col}"] = [jeffreys_p_value(int(r.defaults), int(r.loans), getattr(r, col))
-                                for r in by_grade.itertuples()]
-    passed = int((by_grade["p_final"] >= JEFFREYS_LEVEL).sum())
-    passed_raw = int((by_grade["p_raw"] >= JEFFREYS_LEVEL).sum())
-    gap, raw_gap = final.mean() - y.mean(), raw.mean() - y.mean()
+    base = pd.read_csv(PROCESSED_DIR / "portfolio_base.csv")
+    base = features.add_derived_features(base)
+    base["pd_term"] = model.predict_proba(base[X_COLUMNS])[:, 1]
+    psi_rows = [[f"`{c}`", f"{validation.psi(train[c], test[c]):.3f}", f"{validation.psi(train[c], base[c]):.3f}"]
+                for c in ("pd_term", "fico", "int_rate", "dti", "log_annual_inc", "loan_amnt", "revol_util")]
 
-    # 3. Stability
-    score_psi = {"Test loans (Jul-Dec 2015)": psi(train_pd, final), "Live book (origination data)": psi(train_pd, live_pd)}
-    feature_psi = pd.DataFrame({
-        "test": {c: psi(train[c], test[c]) for c in features.NUMERIC_FEATURES},
-        "live": {c: psi(train[c], live[c]) for c in features.NUMERIC_FEATURES}}).sort_values("live", ascending=False)
+    rate_36 = validation.psi(train.loc[train["term_months"] == 36, "int_rate"], test["int_rate"])
 
-    # 4. Dollars
-    lgd = lgd_by_grade(train)
-    loss = loss_backtest(test, final, lgd)
-    total = loss.loc["Total"]
-    ratio = total.expected_loss / total.loss
-    parts = {
-        "Defaults (PD)": (total.pd_term, total.default_flag, "{:,.0f}"),
-        "Balance owed at default (EAD), average": (total.expected_ead / total.pd_term, total.ead / total.default_flag, "${:,.0f}"),
-        "Loss given default (LGD)": (total.expected_loss / total.expected_ead, total.loss / total.ead, "{:.2%}"),
-        "**Loss**": (total.expected_loss, total.loss, "${:,.0f}"),
-    }
-    log.info("expected loss %s, realised %s, ratio %.3f", usd(total.expected_loss), usd(total.loss), ratio)
+    log.info("12-month PD backtest")
+    # Factors come from earlier vintages and are tested on later ones.
+    groups = {36: (dev[dev["year"] <= 2014], dev[dev["year"] == 2015]),
+              60: (dev[dev["year"] <= 2012], dev[dev["year"] == 2013])}
+    tests, fitted, recent = {}, {}, {}
+    for lag in LAGS:
+        for term, (fit_loans, test_loans) in groups.items():
+            fitted[lag, term] = validation.backtest_by_age(fit_loans, term, lag)
+            recent[lag, term] = table = validation.backtest_by_age(test_loans, term, lag)
+            table["adjusted"] = validation.adjust_pd(table["predicted"], validation.factor_at(fitted[lag, term], table.index))
+            tests[lag, term] = table
+    t36, t60 = tests[DEFAULT_LAG, 36], tests[DEFAULT_LAG, 60]
+    write_chart(t36, DOCS_DIR / "img" / "pd_backtest.svg")
 
-    verdict = lambda ok: "pass" if ok else "**fail**"  # noqa: E731
-    checks = [
-        ["Ranking holds out of time", f"AUC {auc:.4f}, training {auc_train:.4f}", f"drop at most {MAX_AUC_DROP}",
-         verdict(auc_train - auc <= MAX_AUC_DROP)],
-        ["A complex model doesn't rank much better", f"gradient boosting {challenger:.4f} ({challenger - auc:+.4f})",
-         f"gain at most {MAX_CHALLENGER_GAIN}", verdict(challenger - auc <= MAX_CHALLENGER_GAIN)],
-        ["PD level is right overall", f"{pct(final.mean())} predicted, {pct(y.mean())} observed",
-         f"within {MAX_LEVEL_GAP * 100:g} points", verdict(abs(gap) <= MAX_LEVEL_GAP)],
-        ["PD isn't too low in any grade", f"{passed} of {len(by_grade)} grades pass Jeffreys ({passed_raw} before recalibration)",
-         "all grades", verdict(passed == len(by_grade))],
-        ["Same kind of borrowers as in training", f"score PSI {score_psi['Test loans (Jul-Dec 2015)']:.3f}",
-         f"below {MAX_PSI:.2f}", verdict(score_psi["Test loans (Jul-Dec 2015)"] < MAX_PSI)],
-        ["Live book looks like the training loans", f"score PSI {score_psi['Live book (origination data)']:.3f}",
-         f"below {MAX_PSI:.2f}", verdict(score_psi["Live book (origination data)"] < MAX_PSI)],
-        ["Expected loss matches realised loss", f"{usd(total.expected_loss)} against {usd(total.loss)}, ratio {ratio:.2f}",
-         f"{LOSS_RATIO_RANGE[0]:.2f} to {LOSS_RATIO_RANGE[1]:.2f}",
-         verdict(LOSS_RATIO_RANGE[0] <= ratio <= LOSS_RATIO_RANGE[1])],
-    ]
-    failed = [c[0] for c in checks if "fail" in c[3]]
+    def mean_error(table, column):
+        return float((table[column] - table["actual"]).abs().mean())
+
+    log.info("recalculating every exported month")
+    scenarios, pd_cap = read_parameters()
+    months = replicate(scenarios, pd_cap)
+
+    book = read_detail(REPORTS_DIR / BASE_MONTH).merge(base[["loan_id", "term_months"]], on="loan_id", validate="1:1")
+    book["age"] = book["term_months"] - book["remaining_months"]
+    engine = float(ecl_vector.final_ecl(book, scenarios, pd_cap).sum())
+    impact = []
+    for lag in LAGS:
+        for name, source in (("Earlier vintages", fitted), ("Latest matured vintages", recent)):
+            value = price(book, {t: source[lag, t] for t in (36, 60)}, scenarios, pd_cap)
+            impact.append([lag, name, f"${value / 1e6:.1f}M", f"{value / engine - 1:+.1%}"])
+    central = [float(r[3].rstrip("%")) for r in impact if r[0] == DEFAULT_LAG]
+    every = [float(r[3].rstrip("%")) for r in impact]
+    total = sum(m["loans"] for m in months)
+    worst = max(m["max_gap"] for m in months)
+    r12, r0 = t36.loc[12], t36.loc[0]
+    share60 = base.loc[base["term_months"] == 60, "balance"].sum() / base["balance"].sum()
 
     lines = [
-        "# Model validation report",
-        "",
-        f"Generated by `python/validate_model.py` on {date.today():%Y-%m-%d} for model `{meta['model_version']}`. "
-        "Every number below comes from that run.",
-        "",
-        f"All tests use the {len(test):,} loans issued {window(test)}. The model was fitted on loans issued "
-        f"{window(train)} and recalibrated on the six months in between, so neither has seen them. The limits "
-        "were fixed in the script beforehand and a failed test is reported as failed.",
-        "",
-        "## Summary",
-        "",
-        markdown.table(["Test", "Result", "Limit", "Verdict"], checks),
-        "",
-        (f"{len(checks) - len(failed)} of {len(checks)} tests pass."
-         + (f" Failed: {'; '.join(failed)}. The sections below say why and what it means." if failed else "")),
-        "",
-        "## 1. Ranking",
-        "",
-        f"AUC on the test loans is {auc:.4f}, with a 95% bootstrap interval of {low:.4f} to {high:.4f}. A gradient-boosting "
-        f"model on the same features reaches {challenger:.4f} ({challenger - auc:+.4f}). "
-        + ("That difference is the price of a logistic regression, whose every coefficient can be read and explained."
-           if challenger > auc else "The simpler model, whose every coefficient can be read and explained, gives up nothing."),
-        "",
-        "## 2. Level",
-        "",
-        "The Jeffreys test (the ECB's test for PD back-testing) gives the probability that the true default rate is no "
-        f"higher than the predicted PD. Below {JEFFREYS_LEVEL:.0%}, the PD is too low for that grade.",
-        "",
-        markdown.table(["Grade", "Loans", "Observed", "PD before", "p-value", "PD after recalibration", "p-value", "Verdict"],
-                       [[g, f"{int(r.loans):,}", pct(r.observed), pct(r.raw), f"{r.p_raw:.3f}", pct(r.final),
-                         f"{r.p_final:.3f}", "ok" if r.p_final >= JEFFREYS_LEVEL else "**too low**"]
-                        for g, r in zip(by_grade.index, by_grade.itertuples())], right=[1, 2, 3, 4, 5, 6]),
-        "",
-        f"Overall the gap goes from {raw_gap * 100:+.2f} to {gap * 100:+.2f} percentage points.",
-        "",
-        "## 3. Stability",
-        "",
-        "The population stability index compares a distribution with the training loans. Below 0.10 is stable, 0.10 to "
-        "0.25 is some shift, above 0.25 is a different population.",
-        "",
-        markdown.table(["Score PSI against training", "PSI"], [[k, f"{v:.3f}"] for k, v in score_psi.items()], right=[1]),
-        "",
-        "The five features that moved most between training and the live book:",
-        "",
-        markdown.table(["Feature", "Test loans", "Live book"],
-                       [[f"`{f}`", f"{r.test:.3f}", f"{r.live:.3f}"] for f, r in
-                        zip(feature_psi.index[:5], feature_psi.head(5).itertuples())], right=[1, 2]),
-        "",
-        "## 4. Expected against realised loss",
-        "",
-        "The test that matters most for a provision: at origination, how much would this chain of PD, EAD and LGD have "
-        "expected to lose on these loans, and how much was lost? Expected loss is the lifetime formula of "
-        "[methodology.md](methodology.md), without discounting because the realised dollars aren't discounted. The LGDs "
-        "here are calibrated on the training window only.",
-        "",
-        markdown.table(["Grade", "Loans", "Expected loss", "Realised loss", "Expected ÷ realised"],
-                       [[g, f"{int(r.loans):,}", usd(r.expected_loss), usd(r.loss), f"{r.expected_loss / r.loss:.2f}"]
-                        for g, r in zip(loss.index, loss.itertuples())], right=[1, 2, 3, 4]),
-        "",
-        "Split into its parts, for the whole sample:",
-        "",
-        markdown.table(["Part", "Expected", "Realised", "Expected ÷ realised"],
-                       [[name, fmt.format(e), fmt.format(r), f"{e / r:.2f}"] for name, (e, r, fmt) in parts.items()],
-                       right=[1, 2, 3]),
-        "",
-        "The EAD line is where the constant-hazard assumption shows. It spreads defaults evenly over the loan's life. "
-        "If the ratio is below 1, borrowers defaulted earlier than that, while they still owed more.",
-        "",
+        "# Model validation", "",
+        "Generated by `python/validate_model.py`. It reads files only and changes nothing in the engine, so every "
+        "published ECL figure stays as it was. Every number below comes from that run.", "",
+        "## Findings", "",
+        f"1. **The engine calculates correctly.** A separate NumPy version reproduces all {total:,} loan-month results "
+        f"to within ${worst:.2f}, a rounding difference.",
+        f"2. **The constant-hazard assumption doesn't hold.** For up-to-date 2015 loans, actual 12-month defaults are "
+        f"{r0.actual / r0.predicted:.2f}x the prediction at issue and {r12.actual / r12.predicted:.2f}x at 12 months old.",
+        f"3. **It matters for the provision.** Correcting for loan age would raise the March 2019 ECL by "
+        f"{min(central):.0f}% to {max(central):.0f}% on the central assumption, and by {min(every):.0f}% to "
+        f"{max(every):.0f}% across all the cases tested.",
+        f"4. **A more complex model isn't the fix.** Gradient boosting adds {roc_auc_score(y, q) - auc:.4f} AUC.",
+        f"5. **The 60-month loans have no out-of-time test.** The 2015 test set is all 36-month loans, but 60-month "
+        f"loans are {share60:.0%} of the live balance.", "",
+        "## Discrimination and calibration", "",
+        f"The refit reproduces the published test AUC: {auc:.4f}, with a 95% bootstrap interval of {low:.4f} to {high:.4f}.", "",
+        markdown.table(["Model, tested on 2015 loans", "AUC", "Brier", "Mean PD", "Actual"], [
+            ["Logistic regression (in use)", f"{auc:.4f}", f"{brier_score_loss(y, p):.4f}", pct(p.mean()), pct(y.mean())],
+            ["Gradient boosting (challenger)", f"{roc_auc_score(y, q):.4f}", f"{brier_score_loss(y, q):.4f}", pct(q.mean()), pct(y.mean())],
+            ["Logistic, trained to 2013", f"{roc_auc_score(y, before):.4f}", f"{brier_score_loss(y, before):.4f}", pct(before.mean()), pct(y.mean())],
+            ["The same, recalibrated on 2014", f"{roc_auc_score(y, after):.4f}", f"{brier_score_loss(y, after):.4f}", pct(after.mean()), pct(y.mean())],
+        ], right=[1, 2, 3, 4]), "",
+        "Recalibrating on the previous year closes only part of the gap in the level, because 2015 loans defaulted "
+        "more often than 2014 loans with similar application data.", "",
+        "## Population stability", "",
+        "PSI against the training loans. A common rule of thumb: under 0.10 is stable, 0.10 to 0.25 is worth a look, "
+        "above 0.25 is a real shift. Interest rate moves most, for two reasons: the 2015 test set has no 60-month "
+        f"loans, which carry higher rates, and rates on 36-month loans were lower too (PSI {rate_36:.3f} for that "
+        "term alone).", "",
+        markdown.table(["Input", "2015 test loans", "Live book"], psi_rows, right=[1, 2]), "",
+        "## Backtest of the 12-month PD by loan age", "",
+        "![Predicted and actual 12-month default rate by loan age](img/pd_backtest.svg)", "",
+        f"**How it works.** Take the loans still up to date at each age and count those that default within 12 months. "
+        f"The file has no default date, so default is taken as {DEFAULT_LAG} months after the last payment: a missed "
+        "due date, then 90 days. Loans already behind are left out, because the engine treats them separately.", "",
+        "**Adjusted** scales the predicted hazard by a factor for loan age, learned from earlier vintages only.", "",
+        "### 36-month loans issued in 2015 (factors from 2007 to 2014)", "", backtest_rows(t36, AGES_36), "",
+        f"Mean absolute error over all ages: {mean_error(t36, 'predicted') * 100:.2f} percentage points "
+        f"before the adjustment, {mean_error(t36, 'adjusted') * 100:.2f} after.", "",
+        "### 60-month loans issued in 2013 (factors from 2010 to 2012)", "", backtest_rows(t60, AGES_60), "",
+        f"Mean absolute error: {mean_error(t60, 'predicted') * 100:.2f} percentage points before, "
+        f"{mean_error(t60, 'adjusted') * 100:.2f} after. The PD model was trained on these 2013 loans, so this tests "
+        "the age factors but not the model.", "",
+        "## What it would do to the ECL", "",
+        f"March 2019 is the real book. The engine's final ECL is ${engine / 1e6:.1f}M. The age factor is applied to "
+        "up-to-date Stage 1 and Stage 2 loans, with staging, LGD, scenarios and floors unchanged.", "",
+        markdown.table(["Default lag (months)", "Factors from", "Final ECL", "Change"], impact, right=[0, 2, 3]), "",
+        "This is a sensitivity, not a new provision.", "",
+        "## Engine recalculated in Python", "",
+        "`python/ecl/ecl_vector.py` starts from the exported loan inputs (stage, measurement PD, LGD, balance). It "
+        "checks the ECL calculation, not the staging or scoring that produced those inputs.", "",
+        markdown.table(["Month", "Loans", "Engine ECL", "Largest gap on one loan"],
+                       [[m["month"], f"{m['loans']:,}", f"${m['ecl']:,.2f}", f"${m['max_gap']:.2f}"] for m in months],
+                       right=[1, 2, 3]), "",
+        "## Limitations", "",
+        "- The default month is inferred from the last payment. The ECL table shows how much that choice matters.",
+        "- A late partial payment on a charged-off loan moves its inferred default later.",
+        "- The same factor is used for a Stage 2 loan's whole remaining life, although it was measured over 12 months.",
+        "- Loans with less than 12 months left can't be backtested this way, so they take the last measured factor.",
+        "- The factors come from loans issued up to 2015, and the live book is mostly newer.",
+        "- Prepayments lower the actual default rate here, but the engine's exposure schedule still ignores them.", "",
     ]
-    write_doc("validation_report.md", "\n".join(lines))
-    for c in checks:
-        log.info("%-42s %-8s %s", c[0], c[3].strip("*"), c[1])
+    log.info("wrote %s", write_doc("model_validation.md", "\n".join(lines)))
 
 
 if __name__ == "__main__":

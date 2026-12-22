@@ -1,19 +1,16 @@
-"""Phase 5: train the PD model, recalibrate it, validate it out of time,
-register it, and score the live book's origination PD.
+"""Phase 5: train the PD model, validate it out of time, register it, and score
+the live book's origination PD.
 
-  1. Read LOAN_DEV and split it by issue date into three samples that never
-     overlap: training (to Dec 2014), recalibration (Jan-Jun 2015) and the
-     out-of-time test (Jul-Dec 2015).
+  1. Read LOAN_DEV. Train on loans issued up to 2014, test on 2015 issues
+     ("out of time": the model never sees the period it is tested on).
   2. Pipeline: median imputation and scaling for numbers, one-hot encoding for
      categories, logistic regression with no class weighting, so the outputs
      stay real probabilities.
-  3. Recalibrate the PD level on the middle sample (python/ecl/calibration.py).
-     The ranking can't change, only the level.
-  4. AUC, Gini, KS, Brier and a decile calibration table on the test sample.
+  3. AUC, Gini, KS, Brier and a decile calibration table on the test set.
      Stops if test AUC is above 0.90: on this data that would mean leakage.
-  5. Save models/pd_model.joblib (git-ignored) and models/pd_model.json,
+  4. Save models/pd_model.joblib (git-ignored) and models/pd_model.json,
      register the model in MODEL_REGISTRY, write docs/model_report.md.
-  6. Score LOAN_MASTER with application data, convert term PD to 12-month PD
+  5. Score LOAN_MASTER with application data, convert term PD to 12-month PD
      (constant hazard), apply PD_FLOOR, write LOAN_MASTER.pd_12m_orig.
 
 Usage: python python/train_pd_model.py [--run-id N]
@@ -36,7 +33,6 @@ from sklearn.preprocessing import FunctionTransformer, OneHotEncoder, StandardSc
 
 from ecl import features, markdown
 from ecl.batchlog import batch_step
-from ecl.calibration import RecalibratedPD
 from ecl.config import MODELS_DIR, ROOT_DIR, write_doc
 from ecl.db import connect, get_setting, read_frame
 from ecl.log import get_logger
@@ -44,19 +40,15 @@ from ecl.pd import apply_floor, term_to_12m
 
 log = get_logger("train_pd_model")
 
-# Issue-date windows, oldest to newest. By the first reporting date (March 2019)
-# every loan in all three had reached the end of its 36-month term, so a bank
-# standing at that date could have used all of these outcomes.
 TRAIN_LAST_ISSUE = pd.Timestamp("2014-12-31")
-CALIBRATION_LAST_ISSUE = pd.Timestamp("2015-06-30")
-TEST_LAST_ISSUE = pd.Timestamp("2015-12-31")
+TEST_YEAR = 2015
 # A credit-scoring model on application data typically reaches 0.65-0.75.
 # Far above that, a post-origination column has almost certainly leaked in.
 MAX_TEST_AUC = 0.90
 
 MODEL_FILE = MODELS_DIR / "pd_model.joblib"
-METADATA_FILE = MODELS_DIR / "pd_model.json"
 ARTIFACT = MODEL_FILE.relative_to(ROOT_DIR).as_posix()
+METADATA_FILE = MODELS_DIR / "pd_model.json"
 X_COLUMNS = features.NUMERIC_FEATURES + features.CATEGORICAL_FEATURES
 
 APP_COLS = ", ".join(features.APPLICATION_COLUMNS)
@@ -114,38 +106,24 @@ def decile_table(y_true, scores) -> pd.DataFrame:
               .reset_index())
 
 
-def split_by_issue_date(dev: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-    """Training, recalibration and test samples: three consecutive, non-overlapping windows."""
-    issued = dev["issue_d"]
-    return (dev[issued <= TRAIN_LAST_ISSUE],
-            dev[(issued > TRAIN_LAST_ISSUE) & (issued <= CALIBRATION_LAST_ISSUE)],
-            dev[(issued > CALIBRATION_LAST_ISSUE) & (issued <= TEST_LAST_ISSUE)])
-
-
-def register(conn, version: str, train: pd.DataFrame, calib: pd.DataFrame, test: pd.DataFrame,
-             model: RecalibratedPD, m: dict) -> None:
+def register(conn, version: str, train: pd.DataFrame, test: pd.DataFrame, m: dict) -> None:
     with conn.cursor() as cur:
         # One active model: scoring always knows which one to use.
         cur.execute("UPDATE model_registry SET active_flag = 'N' WHERE active_flag = 'Y'")
         cur.execute("""
             INSERT INTO model_registry (
               model_version, algorithm, train_from, train_to, test_from, test_to,
-              train_rows, test_rows, train_default_rate, test_default_rate, test_mean_pd, test_mean_pd_raw,
-              calib_from, calib_to, calib_rows, calib_intercept, calib_slope,
+              train_rows, test_rows, train_default_rate, test_default_rate, test_mean_pd,
               auc_train, auc_test, gini_test, ks_test, brier_test, features, artifact_file, active_flag)
             VALUES (:version, :algorithm, :train_from, :train_to, :test_from, :test_to,
-                    :train_rows, :test_rows, :train_dr, :test_dr, :test_mean_pd, :test_mean_pd_raw,
-                    :calib_from, :calib_to, :calib_rows, :calib_intercept, :calib_slope,
+                    :train_rows, :test_rows, :train_dr, :test_dr, :test_mean_pd,
                     :auc_train, :auc_test, :gini_test, :ks_test, :brier_test, :features, :artifact, 'Y')""",
             version=version,
-            algorithm="scikit-learn LogisticRegression (lbfgs, L2, C=1.0), no class weighting, recalibrated",
+            algorithm="scikit-learn LogisticRegression (lbfgs, L2, C=1.0), no class weighting",
             train_from=train["issue_d"].min().to_pydatetime(), train_to=train["issue_d"].max().to_pydatetime(),
             test_from=test["issue_d"].min().to_pydatetime(), test_to=test["issue_d"].max().to_pydatetime(),
             train_rows=len(train), test_rows=len(test),
             train_dr=m["train_default_rate"], test_dr=m["test_default_rate"], test_mean_pd=m["test_mean_pd"],
-            test_mean_pd_raw=m["test_mean_pd_raw"],
-            calib_from=calib["issue_d"].min().to_pydatetime(), calib_to=calib["issue_d"].max().to_pydatetime(),
-            calib_rows=len(calib), calib_intercept=model.intercept_, calib_slope=model.slope_,
             auc_train=m["auc_train"], auc_test=m["auc_test"], gini_test=m["gini_test"],
             ks_test=m["ks_test"], brier_test=m["brier_test"],
             features=json.dumps({"numeric": features.NUMERIC_FEATURES,
@@ -154,7 +132,7 @@ def register(conn, version: str, train: pd.DataFrame, calib: pd.DataFrame, test:
     conn.commit()
 
 
-def score_live_book(conn, model: RecalibratedPD, version: str) -> pd.DataFrame:
+def score_live_book(conn, model: Pipeline, version: str) -> pd.DataFrame:
     master = features.add_derived_features(read_frame(conn, MASTER_SQL))
     pd_floor = get_setting(conn, "PD_FLOOR")
     master["pd_term"] = model.predict_proba(master[X_COLUMNS])[:, 1]
@@ -170,29 +148,25 @@ def score_live_book(conn, model: RecalibratedPD, version: str) -> pd.DataFrame:
     return master
 
 
-def window(part: pd.DataFrame) -> str:
-    return f"{part['issue_d'].min():%b %Y} to {part['issue_d'].max():%b %Y}"
-
-
 def calibration_note(m: dict, deciles: pd.DataFrame) -> str:
-    """Ranking and level in a few sentences, written from the computed numbers."""
+    """One sentence on ranking and level, written from the computed numbers."""
     gap = (m["test_mean_pd"] - m["test_default_rate"]) * 100
-    raw_gap = (m["test_mean_pd_raw"] - m["test_default_rate"]) * 100
     ranking = ("The ranking holds: the observed default rate rises in every decile."
                if deciles["default_rate"].is_monotonic_increasing
                else "The observed default rate does not rise in every decile.")
-    level = (f"Before recalibration the mean predicted PD was {m['test_mean_pd_raw']:.2%} against "
-             f"{m['test_default_rate']:.2%} observed ({raw_gap:+.2f} percentage points). After it, "
-             f"{m['test_mean_pd']:.2%} ({gap:+.2f} points), on loans that neither the model nor the "
-             "recalibration had seen.")
-    if abs(gap) >= 0.5:
-        level += (f" The PDs are still {'low' if gap < 0 else 'high'}: default rates kept moving after the "
-                  "recalibration window.")
+    if abs(gap) < 0.5:
+        level = "The level is well calibrated on the test vintage."
+    else:
+        level = (f"The level is {'too low' if gap < 0 else 'too high'} for the test vintage: mean predicted PD "
+                 f"{m['test_mean_pd']:.2%} against {m['test_default_rate']:.2%} observed "
+                 f"({gap:+.2f} percentage points). A production model would be recalibrated to recent "
+                 "vintages or carry a margin of conservatism; this project keeps the model as specified "
+                 "and states the gap.")
     return f"{ranking} {level}"
 
 
-def write_report(version: str, train: pd.DataFrame, calib: pd.DataFrame, test: pd.DataFrame,
-                 model: RecalibratedPD, m: dict, deciles: pd.DataFrame, book: pd.DataFrame, coefs: pd.DataFrame) -> None:
+def write_report(version: str, train: pd.DataFrame, test: pd.DataFrame, m: dict,
+                 deciles: pd.DataFrame, book: pd.DataFrame, coefs: pd.DataFrame) -> None:
     pct = lambda x: f"{x:.2%}"  # noqa: E731
     floored = int((book["pd_12m_raw"] < book.attrs["pd_floor"]).sum())
     by_grade = book.groupby("grade").agg(loans=("loan_id", "size"), mean_term_pd=("pd_term", "mean"),
@@ -205,14 +179,11 @@ def write_report(version: str, train: pd.DataFrame, calib: pd.DataFrame, test: p
         "",
         "## Data",
         "",
-        f"- Source: `LOAN_DEV`, {len(train) + len(calib) + len(test):,} closed loans from matured vintages (see `docs/data_profile.md`).",
-        f"- Training: loans issued {window(train)}, "
+        f"- Source: `LOAN_DEV`, {len(train) + len(test):,} closed loans from matured vintages (see `docs/data_profile.md`).",
+        f"- Training: loans issued {train['issue_d'].min():%b %Y} to {train['issue_d'].max():%b %Y}, "
         f"{len(train):,} loans, default rate {pct(m['train_default_rate'])}.",
-        f"- Recalibration: loans issued {window(calib)}, {len(calib):,} loans, default rate "
-        f"{pct(m['calib_default_rate'])}. Used only to set the level of the PDs.",
-        f"- Out-of-time test: loans issued {window(test)}, {len(test):,} loans, default rate "
-        f"{pct(m['test_default_rate'])}. Neither the model nor the recalibration sees this period, so the test "
-        "shows how both hold up on later loans.",
+        f"- Out-of-time test: loans issued in {TEST_YEAR}, {len(test):,} loans, default rate {pct(m['test_default_rate'])}. "
+        "The model never sees this period while training, so the test shows how it holds up on a later vintage.",
         "- Target: `default_flag` = 1 for charged off, 0 for fully paid, over the loan's full term.",
         "",
         "## Features",
@@ -236,31 +207,22 @@ def write_report(version: str, train: pd.DataFrame, calib: pd.DataFrame, test: p
         "`LogisticRegression` (lbfgs, L2 penalty, C = 1.0). No class weighting and no resampling, because "
         "re-weighting defaults would inflate every predicted PD and the ECL needs real probabilities.",
         "",
-        "The fitted model is then recalibrated on the middle window. Only an intercept and a slope on the "
-        "log-odds are refitted, so the order of the loans, and with it AUC, Gini and KS, can't change:",
-        "",
-        "```math",
-        f"logit(PD) = {model.intercept_:.4f} + {model.slope_:.4f} \\cdot logit(PD_{{model}})",
-        "```",
-        "",
         "## Out-of-time results",
         "",
-        markdown.table(["Metric", "Training", "Test, before recalibration", "Test, final model"], [
-            ["AUC", f"{m['auc_train']:.4f}", f"{m['auc_test']:.4f}", f"{m['auc_test']:.4f}"],
-            ["Gini (2 x AUC - 1)", f"{2 * m['auc_train'] - 1:.4f}", f"{m['gini_test']:.4f}", f"{m['gini_test']:.4f}"],
-            ["KS", "", f"{m['ks_test']:.4f}", f"{m['ks_test']:.4f}"],
-            ["Brier score", "", f"{m['brier_test_raw']:.4f}", f"{m['brier_test']:.4f}"],
-            ["Mean predicted PD (term)", f"{m['train_mean_pd']:.4f}", f"{m['test_mean_pd_raw']:.4f}",
-             f"{m['test_mean_pd']:.4f}"],
-            ["Observed default rate", f"{m['train_default_rate']:.4f}", f"{m['test_default_rate']:.4f}",
-             f"{m['test_default_rate']:.4f}"],
-        ], right=[1, 2, 3]),
+        markdown.table(["Metric", "Training", f"Test ({TEST_YEAR})"], [
+            ["AUC", f"{m['auc_train']:.4f}", f"{m['auc_test']:.4f}"],
+            ["Gini (2 x AUC - 1)", f"{2 * m['auc_train'] - 1:.4f}", f"{m['gini_test']:.4f}"],
+            ["KS", "", f"{m['ks_test']:.4f}"],
+            ["Brier score", "", f"{m['brier_test']:.4f}"],
+            ["Mean predicted PD (term)", f"{m['train_mean_pd']:.4f}", f"{m['test_mean_pd']:.4f}"],
+            ["Observed default rate", f"{m['train_default_rate']:.4f}", f"{m['test_default_rate']:.4f}"],
+        ], right=[1, 2]),
         "",
         f"Test AUC {m['auc_test']:.4f} is below the {MAX_TEST_AUC:.2f} leakage alarm the script enforces.",
         "",
         calibration_note(m, deciles),
         "",
-        "### Calibration by score decile (test set, final model)",
+        "### Calibration by score decile (test set)",
         "",
         "Decile 1 holds the 10% of test loans with the lowest predicted PD.",
         "",
@@ -307,16 +269,13 @@ def main() -> None:
         with batch_step(conn, "TRAIN_PD_MODEL", args.run_id) as step:
             dev = features.add_derived_features(read_frame(conn, DEV_SQL))
             dev["issue_d"] = pd.to_datetime(dev["issue_d"])
-            train, calib, test = split_by_issue_date(dev)
-            for name, part in (("training", train), ("recalibration", calib), ("test", test)):
-                log.info("%-13s %6d loans issued %s", name, len(part), window(part))
+            train = dev[dev["issue_d"] <= TRAIN_LAST_ISSUE]
+            test = dev[dev["issue_d"].dt.year == TEST_YEAR]
+            log.info("training on %d loans (issued to %s), testing on %d loans issued in %d",
+                     len(train), f"{TRAIN_LAST_ISSUE:%Y-%m}", len(test), TEST_YEAR)
 
-            pipeline = build_pipeline().fit(train[X_COLUMNS], train["default_flag"])
-            model = RecalibratedPD(pipeline).fit(calib[X_COLUMNS], calib["default_flag"])
-            log.info("recalibration: logit(PD) = %.4f + %.4f x logit(model PD)", model.intercept_, model.slope_)
-            # Training metrics describe the fit, so they use the PD before recalibration.
-            p_train = model.raw_pd(train[X_COLUMNS])
-            p_test_raw = model.raw_pd(test[X_COLUMNS])
+            model = build_pipeline().fit(train[X_COLUMNS], train["default_flag"])
+            p_train = model.predict_proba(train[X_COLUMNS])[:, 1]
             p_test = model.predict_proba(test[X_COLUMNS])[:, 1]
             auc_test = roc_auc_score(test["default_flag"], p_test)
             m = {
@@ -325,25 +284,22 @@ def main() -> None:
                 "gini_test": float(2 * auc_test - 1),
                 "ks_test": ks_statistic(test["default_flag"], p_test),
                 "brier_test": float(brier_score_loss(test["default_flag"], p_test)),
-                "brier_test_raw": float(brier_score_loss(test["default_flag"], p_test_raw)),
                 "train_default_rate": float(train["default_flag"].mean()),
                 "test_default_rate": float(test["default_flag"].mean()),
                 "train_mean_pd": float(p_train.mean()),
                 "test_mean_pd": float(p_test.mean()),
-                "test_mean_pd_raw": float(p_test_raw.mean()),
-                "calib_default_rate": float(calib["default_flag"].mean()),
             }
             log.info("test AUC %.4f, Gini %.4f, KS %.4f, Brier %.4f",
                      m["auc_test"], m["gini_test"], m["ks_test"], m["brier_test"])
-            log.info("test set: mean predicted PD %.4f (%.4f before recalibration) vs observed default rate %.4f",
-                     m["test_mean_pd"], m["test_mean_pd_raw"], m["test_default_rate"])
+            log.info("test set: mean predicted PD %.4f vs observed default rate %.4f",
+                     m["test_mean_pd"], m["test_default_rate"])
             if m["auc_test"] > MAX_TEST_AUC:
                 raise SystemExit(f"test AUC {m['auc_test']:.4f} is above {MAX_TEST_AUC}: "
                                  "look for leakage before going on")
 
             deciles = decile_table(test["default_flag"], p_test)
-            names = pipeline.named_steps["prep"].get_feature_names_out()
-            coefs = (pd.DataFrame({"feature": names, "coef": pipeline.named_steps["model"].coef_[0]})
+            names = model.named_steps["prep"].get_feature_names_out()
+            coefs = (pd.DataFrame({"feature": names, "coef": model.named_steps["model"].coef_[0]})
                        .assign(size=lambda d: d["coef"].abs()).nlargest(12, "size"))
 
             version = f"PD_LR_{datetime.now():%Y%m%d_%H%M%S}"
@@ -355,15 +311,12 @@ def main() -> None:
                 "features": {"numeric": features.NUMERIC_FEATURES, "categorical": features.CATEGORICAL_FEATURES},
                 "training_issue_dates": [f"{train['issue_d'].min():%Y-%m-%d}", f"{train['issue_d'].max():%Y-%m-%d}"],
                 "test_issue_dates": [f"{test['issue_d'].min():%Y-%m-%d}", f"{test['issue_d'].max():%Y-%m-%d}"],
-                "recalibration": {
-                    "issue_dates": [f"{calib['issue_d'].min():%Y-%m-%d}", f"{calib['issue_d'].max():%Y-%m-%d}"],
-                    "intercept": round(model.intercept_, 6), "slope": round(model.slope_, 6)},
-                "rows": {"train": len(train), "recalibration": len(calib), "test": len(test)},
+                "rows": {"train": len(train), "test": len(test)},
                 "metrics": {k: round(v, 6) for k, v in m.items()},
                 "deciles": [{k: (round(float(v), 6) if k != "decile" else int(v)) for k, v in row.items()}
                             for row in deciles.to_dict("records")],
             }, indent=2) + "\n", encoding="utf-8", newline="\n")
-            register(conn, version, train, calib, test, model, m)
+            register(conn, version, train, test, m)
             step.rows = len(dev)
             step.message = (f"{version}: test AUC {m['auc_test']:.4f}, Gini {m['gini_test']:.4f}, "
                             f"KS {m['ks_test']:.4f}, Brier {m['brier_test']:.4f}")
@@ -375,11 +328,10 @@ def main() -> None:
                                   f"mean pd_12m_orig {book['pd_12m_orig'].mean():.4f}")
         log.info("live book: %d loans scored, mean pd_12m_orig %.4f", len(book), book["pd_12m_orig"].mean())
 
-    write_report(version, train, calib, test, model, m, deciles, book, coefs)
+    write_report(version, train, test, m, deciles, book, coefs)
     print(f"\nModel {version}")
     print(f"  test AUC {m['auc_test']:.4f}   Gini {m['gini_test']:.4f}   KS {m['ks_test']:.4f}   Brier {m['brier_test']:.4f}")
-    print(f"  test mean predicted PD {m['test_mean_pd']:.4f} ({m['test_mean_pd_raw']:.4f} before recalibration)   "
-          f"observed default rate {m['test_default_rate']:.4f}")
+    print(f"  test mean predicted PD {m['test_mean_pd']:.4f}   observed default rate {m['test_default_rate']:.4f}")
     print("\n  decile  loans  mean_pd  default_rate")
     for r in deciles.itertuples():
         print(f"  {int(r.decile):>6}  {r.loans:>5}  {r.mean_pd:.4f}   {r.default_rate:.4f}")

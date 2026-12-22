@@ -175,7 +175,7 @@ COMMENT ON COLUMN v_ecl_input.floor_rate IS 'RBI floor rate for the loan''s stag
 ------------------------------------------------------------------ V_ROLL_RATE
 -- What really happened to each arrears band by the next month-end. Bands are
 -- the ones the DPD multipliers are defined on, so the multipliers can be
--- checked against observed behaviour (python/backtest_ecl.py).
+-- checked against observed behaviour (python/arrears_backtest.py).
 -- DEFAULT = the Stage 3 conditions. EXITED = not on the next clean snapshot:
 -- repaid, written off, or (about 0.1% of rows) rejected by data quality.
 CREATE OR REPLACE VIEW v_roll_rate AS

@@ -64,10 +64,10 @@ rm -f data/incoming/*.csv data/archive/*.csv.gz
 bash scripts/setup_db.sh "${reset[@]}"
 bash scripts/load_history.sh
 "$PYTHON" python/train_pd_model.py
-"$PYTHON" python/validate_model.py
 "$PYTHON" python/simulate_months.py
 bash scripts/run_all_months.sh
-"$PYTHON" python/backtest_ecl.py
+"$PYTHON" python/validate_model.py
+"$PYTHON" python/arrears_backtest.py
 
 latest=$(find reports -maxdepth 1 -type d -name '20*' | sort | tail -n 1)
 log "demo finished. Everything in it is synthetic."

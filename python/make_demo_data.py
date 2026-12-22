@@ -30,7 +30,7 @@ from ecl.log import get_logger
 
 log = get_logger("make_demo_data")
 
-DEMO_FILE = RAW_DIR / "demo_accepted_loans.csv"
+DEMO_FILE = RAW_DIR / "demo_accepted_loans.csv"      # the name config.RAW_FILE gives a demo run
 BASE_MONTH = pd.Period("2019-03", "M")
 
 GRADES = np.array(list("ABCDEFG"))

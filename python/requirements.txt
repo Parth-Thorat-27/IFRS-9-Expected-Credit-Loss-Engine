@@ -10,8 +10,6 @@ python-dotenv==1.2.4
 pandas==3.0.6
 numpy==2.4.6
 scikit-learn==1.9.1
-# Statistical tests in validate_model.py and backtest_ecl.py (also a scikit-learn dependency).
-scipy==1.18.1
 # Saves the trained PD model (also a scikit-learn dependency; pinned because we import it).
 joblib==1.6.0
 

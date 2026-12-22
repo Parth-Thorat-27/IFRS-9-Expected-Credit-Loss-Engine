@@ -148,13 +148,11 @@ def results(conn) -> str:
                        millions(scen.ecl_weighted), millions(scen.ecl_final)]], right=[0, 1, 2, 3, 4]))
     out.append("")
 
-    out.append(f"**PD model.** Logistic regression trained on loans issued {month(model.train_from)} to "
-               f"{month(model.train_to)}, recalibrated on {month(model.calib_from)} to {month(model.calib_to)} and tested "
-               f"on {month(model.test_from)} to {month(model.test_to)} ({int(model.test_rows):,} loans): AUC "
+    out.append(f"**PD model.** Logistic regression trained on loans issued {pd.Timestamp(model.train_from):%Y}"
+               f" to {pd.Timestamp(model.train_to):%Y} and tested out of time on "
+               f"{pd.Timestamp(model.test_from):%Y} issues ({int(model.test_rows):,} loans): AUC "
                f"{model.auc_test:.4f}, Gini {model.gini_test:.4f}, KS {model.ks_test:.4f}, Brier "
-               f"{model.brier_test:.4f}. Mean predicted PD {model.test_mean_pd:.2%} (before recalibration "
-               f"{model.test_mean_pd_raw:.2%}) against {model.test_default_rate:.2%} observed. Details in "
-               "[docs/model_report.md](docs/model_report.md) and [docs/validation_report.md](docs/validation_report.md).")
+               f"{model.brier_test:.4f}. Details in [docs/model_report.md](docs/model_report.md).")
     out.append("")
     v1, v2 = best["run_v1"], best["run_v2 (production)"]
     out.append(f"**ECL engine, v1 against v2.** On {month(bench_month)} ({bench_loans:,} loans, best of three "
