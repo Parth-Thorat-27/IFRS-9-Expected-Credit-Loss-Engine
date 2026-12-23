@@ -10,7 +10,7 @@ Usage: python python/golden_example.py
 from __future__ import annotations
 
 from ecl import ecl_math, markdown
-from ecl.config import DOCS_DIR
+from ecl.config import ROOT_DIR
 from ecl.pd import monthly_hazard
 
 B, RATE, N, PD, LGD = 10_000.0, 0.12, 24, 0.05, 0.80
@@ -25,7 +25,7 @@ def golden_block() -> str:
              f"{m.loss:.4f}"] for m in months]
     rows.append(["**Total**", "", "", f"{sum(m.marginal_pd for m in months):.6f}", "", f"**{stage1:.4f}**"])
     finals = []
-    for stage, rate in ((1, 0.01), (2, 0.05), (3, 0.40)):
+    for stage, rate in ((1, 0.01), (2, 0.05), (3, 0.25)):
         model = ecl_math.model_ecl(stage, B, RATE, N, PD, LGD)
         floor_amount, final, applied = ecl_math.final_ecl(model, rate, B)
         finals.append([f"Stage {stage}", f"${model:,.2f}", f"{rate:.0%} = ${floor_amount:,.2f}",
@@ -57,7 +57,7 @@ def golden_block() -> str:
 
 
 def main() -> None:
-    path = DOCS_DIR / "methodology.md"
+    path = ROOT_DIR / "docs" / "methodology.md"  # pure maths, so the same in a demo
     text = path.read_text(encoding="utf-8")
     head, rest = text.split(START, 1)
     _, tail = rest.split(END, 1)

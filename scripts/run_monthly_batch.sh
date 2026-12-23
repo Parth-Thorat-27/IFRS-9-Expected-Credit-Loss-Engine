@@ -40,6 +40,7 @@ usage() { sed -n '2,13p' "$0"; }
 
 step_preflight() {
   wait_for_db 120
+  container_can_write logs reports
   local stamp="${RD//-/}" f
   for f in "loan_snapshot_$stamp.csv" "control_$stamp.csv"; do
     if [[ ! -f "$INCOMING/$f" && -f "$ARCHIVE/$f.gz" ]]; then
@@ -92,6 +93,8 @@ step_archive() {
   mkdir -p "$ARCHIVE"
   local stamp="${RD//-/}" f
   for f in "loan_snapshot_$stamp.csv" "control_$stamp.csv"; do
+    # A finished month restarted from a later step: its files are already archived.
+    if [[ ! -f "$INCOMING/$f" && -f "$ARCHIVE/$f.gz" ]]; then continue; fi
     # gzip replaces the file with file.gz; then it moves to the archive.
     gzip -f "$INCOMING/$f"
     mv -f "$INCOMING/$f.gz" "$ARCHIVE/"

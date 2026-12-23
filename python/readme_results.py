@@ -14,7 +14,7 @@ import re
 
 import pandas as pd
 
-from ecl.config import DOCS_DIR, PROCESSED_DIR, ROOT_DIR
+from ecl.config import DOCS_DIR, IS_DEMO, PROCESSED_DIR, ROOT_DIR
 from ecl.db import connect, read_frame
 from ecl.markdown import table
 
@@ -164,6 +164,8 @@ def results(conn) -> str:
 
 
 def main() -> None:
+    if IS_DEMO:
+        raise SystemExit("ECL_PROFILE=demo: the README only ever shows results from the real data")
     path = ROOT_DIR / "README.md"
     text = path.read_text(encoding="utf-8")
     head, rest = text.split(START, 1)

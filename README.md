@@ -15,6 +15,22 @@ and restart from a failed step. It ends with CSV exports, an HTML report and a
 guide to building a Power BI dashboard. This is a learning and portfolio
 project, not production software.
 
+![Top of the monthly report for September 2019](docs/sample_report/ecl_report_top.png)
+
+*The start of the report the batch writes every month ([full sample](docs/sample_report/)).*
+
+## Try it in one command
+
+```bash
+scripts/demo.sh
+```
+
+This needs Docker, Python 3.11+ and bash, but no data download. It makes up
+72,000 loans in Lending Club's format, starts Oracle, trains the PD model, runs
+seven monthly batches and writes the reports. CI runs the same script on every
+push, followed by the full test suite. Everything it produces is synthetic and
+marked as such. The results below come from the real data.
+
 ## Architecture
 
 ```mermaid
@@ -106,16 +122,25 @@ database. It changes none of the results above.
 
 The method, tables and limits are in [docs/model_validation.md](docs/model_validation.md).
 
+`python/arrears_backtest.py` does the same for loans that are already late
+([docs/arrears_backtest.md](docs/arrears_backtest.md)):
+
+- **Their PDs are too low.** The engine multiplies the PD by 2, 3.5 or 6 depending on days past due. For loans 61-90 days late that gives a 12-month PD of 48%, where the simulator's own roll rates give 90%.
+- **Closing that gap would raise the September 2019 ECL by 15.5%,** from $51.7M to $59.8M. The roll rates are simulated, so this shows the engine disagrees with its own book, not how real borrowers behave.
+
+[docs/rbi_mapping.md](docs/rbi_mapping.md) checks the engine against the RBI
+directions paragraph by paragraph, gaps included.
+
 ## How to run it
 
 ### Prerequisites
 
 - **Docker** (Docker Desktop on Windows or macOS). The database is Oracle Database Free, which limits itself to 2 CPU threads and 2 GB of memory.
 - **Python 3.11** or later.
-- **bash** with `curl`, `unzip`, `gzip` and `awk`: Linux, WSL, or Git Bash on Windows. The project was built and run with Git Bash ([decisions D-001](docs/decisions.md)).
+- **bash 4.4 or later** with `curl`, `unzip`, `gzip` and `awk`: Linux, WSL, or Git Bash on Windows. The project was built with Git Bash ([decisions D-001](docs/decisions.md)) and CI runs it on Ubuntu. The bash that ships with macOS (3.2) is too old.
 - **Disk:** on the build machine the database volume grew to 6.2 GB over a full run. The raw CSV is 1.7 GB, the download 1.4 GB (deleted once unpacked), and seven months of reports about 0.1 GB.
 
-### Steps
+### Steps with the real data
 
 ```bash
 # 1. Settings, database and Python
@@ -174,9 +199,10 @@ for the 2nd of each month. The demo dates are historical, so
 python -m pytest                     # the full suite (needs the database and a completed run)
 python -m pytest -m "not slow"       # skip the batch re-run tests, which run the real batch three times
 
-# The tests CI runs: no database or data needed
-python -m pytest tests/test_pd_conversion.py tests/test_ecl_vector.py tests/test_validation.py
+python -m pytest -m "not db"         # only the tests that need no database or data (seconds)
 ```
+
+After `scripts/demo.sh`, put `ECL_PROFILE=demo` in front of these.
 
 **Generated docs**, refreshed after a run:
 
@@ -186,6 +212,7 @@ python python/golden_example.py                               # the worked examp
 scripts/generate_data_dictionary.sh                           # docs/data_dictionary.md
 python python/readme_results.py                               # the Results section above
 python python/validate_model.py                               # docs/model_validation.md and its chart (no database)
+python python/arrears_backtest.py                             # docs/arrears_backtest.md
 ```
 
 ## Methodology in brief
@@ -209,7 +236,7 @@ PL/SQL.
 - **RBI floors.** The final ECL is never below the floor:
   - Stage 1: 1% of balance. Stage 2: 5%.
   - Restructured (forbearance) loans: 5% in Stage 1, 10% in Stage 2.
-  - Stage 3: 40% for the first 12 months, 100% after that.
+  - Stage 3: 25% for the first 12 months, 100% after that.
 - **Two engines.** `run_v2` is the production engine: one set-based `INSERT ... SELECT` over a month-index row source. `run_v1` is a deliberately row-by-row loop. Both must agree to the cent on every loan ([docs/performance.md](docs/performance.md)).
 
 ## Project structure
@@ -233,8 +260,9 @@ ifrs9-ecl-engine/
 │   ├── ecl/                    # shared code: DB, config, PD maths, ECL maths, SVG charts
 │   └── prepare_data.py, train_pd_model.py, simulate_months.py, score_pd.py,
 │       make_report.py, benchmark_ecl.py, golden_example.py, readme_results.py,
-│       validate_model.py
+│       validate_model.py, arrears_backtest.py, make_demo_data.py
 ├── scripts/
+│   ├── demo.sh                 # everything on synthetic data, one command
 │   ├── lib/common.sh           # strict mode, logging, run_sql, error trap
 │   ├── setup_db.sh, load_history.sh, load_params.sh
 │   ├── run_monthly_batch.sh, run_all_months.sh, crontab.example
@@ -242,16 +270,19 @@ ifrs9-ecl-engine/
 ├── models/                     # model metadata (the .joblib binary is git-ignored)
 ├── reports/                    # per reporting date (git-ignored)
 ├── logs/                       # batch logs (git-ignored)
-├── tests/                      # pytest against the running database
+├── tests/                      # pytest, most of it against the running database
+├── .github/workflows/ci.yml    # lint and offline tests, then the whole project on a real Oracle container
 └── docs/                       # see below
 ```
 
 | Document | Contents |
 |---|---|
-| [SPEC.md](docs/SPEC.md) | The build specification |
+| [SPEC.md](docs/SPEC.md) | The original build specification. [decisions.md](docs/decisions.md) has what changed since |
 | [methodology.md](docs/methodology.md) | Staging, PD, LGD, EAD, ECL, scenarios, floors, the golden worked example |
 | [model_report.md](docs/model_report.md) | PD model data, features, out-of-time results, calibration by decile (generated) |
 | [model_validation.md](docs/model_validation.md) | PD backtest by loan age, challenger model, stability, engine recalculated in Python (generated) |
+| [arrears_backtest.md](docs/arrears_backtest.md) | PDs of late loans against roll rates, sensitivities, how severe the scenarios are (generated) |
+| [rbi_mapping.md](docs/rbi_mapping.md) | The RBI directions paragraph by paragraph: what the engine does and where it falls short |
 | [performance.md](docs/performance.md) | Row-by-row against set-based ECL, measured (generated) |
 | [data_dictionary.md](docs/data_dictionary.md) | Every table and column, from the Oracle comments (generated) |
 | [data_profile.md](docs/data_profile.md) | Profile of the raw data and the choices made from it (generated) |
@@ -266,7 +297,8 @@ ifrs9-ecl-engine/
 - **The RBI rules are applied to a US dataset as an exercise.** The staging backstops and provision floors come from the Reserve Bank of India's ECL directions. Lending Club is a US lender. Stage 3 is assessed per loan, not per borrower, because the public data has no usable borrower id.
 - **The PD model ranks better than it calibrates.** On the 2015 test vintage the mean predicted PD is 2.18 points below the observed default rate ([model report](docs/model_report.md)). A production model would be recalibrated or carry a margin of conservatism. Today's FICO is plugged into a model trained on origination FICO.
 - **The method is simplified.** The hazard is constant over a loan's life, which the [backtest](docs/model_validation.md) shows is wrong in both directions. The contract rate stands in for the effective interest rate, and there are no prepayments. LGD is a historical average by grade with undiscounted recoveries. The scenarios are fixed PD multipliers, not a macroeconomic model.
-- **The environment.** Built and run on one Windows laptop with Git Bash rather than WSL, against Oracle Database Free (2 CPU threads), so the timings are laptop timings. Cron is documented but not scheduled. The Power BI guide hasn't been tried in Power BI ([decisions](docs/decisions.md)).
+- **The multipliers for late loans are illustrative.** They are lower than the simulator's roll rates imply. There is no upside scenario either.
+- **The environment.** Built on one Windows laptop with Git Bash rather than WSL, against Oracle Database Free (2 CPU threads), so the timings are laptop timings. Cron is documented but not scheduled. The Power BI guide hasn't been tried in Power BI ([decisions](docs/decisions.md)).
 
 ## What I'd build next
 
@@ -275,4 +307,5 @@ ifrs9-ecl-engine/
 - RBI Annex 4 disclosures: stage-wise amounts and movements by product, geography and grade. The views already cut ECL by grade and state.
 - PD term structures by loan age inside the engine, in place of the constant hazard. The [validation](docs/model_validation.md) already measures the factors and the likely ECL effect.
 - An out-of-time test for 60-month loans, which the 2015 test set doesn't contain.
-- utPLSQL unit tests for the packages, and a CI job that starts the Oracle container. CI currently runs only the checks that need no database.
+- DPD multipliers set from roll rates and refreshed with the PD model, instead of fixed numbers.
+- utPLSQL unit tests for the packages.

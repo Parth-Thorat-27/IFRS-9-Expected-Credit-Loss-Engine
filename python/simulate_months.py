@@ -28,12 +28,11 @@ from __future__ import annotations
 
 import argparse
 import csv
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from ecl.config import INCOMING_DIR, PROCESSED_DIR, load_settings
+from ecl.config import INCOMING_DIR, IS_DEMO, PROCESSED_DIR, load_settings
 from ecl.log import get_logger
 
 log = get_logger("simulate_months")
@@ -227,11 +226,13 @@ def main() -> None:
     base = pd.Timestamp(book["reporting_date"].iloc[0])
     INCOMING_DIR.mkdir(parents=True, exist_ok=True)
     seed = settings["seed"]
+    # In the demo even the base month is made up, so nothing is labelled as real.
+    base_source = "SIMULATED" if IS_DEMO else "LC_ACTUAL"
 
     for k, reporting_date in enumerate(month_ends(base, sim["months"])):
         if k == 0:
-            # The real month: Lending Club's own statuses, as received.
-            rows = format_rows(book, reporting_date, "LC_ACTUAL")
+            # The base month: Lending Club's own statuses, as received.
+            rows = format_rows(book, reporting_date, base_source)
             for row, status in zip(rows, book["loan_status"]):
                 row[2] = status
             exits = {}
@@ -243,7 +244,7 @@ def main() -> None:
 
         buckets = pd.Series(np.array(ON_BOOK)[bucket_of(book["dpd"].to_numpy())]).value_counts()
         log.info("%s %-9s loans %6d, balance %15s | %s | exits %s | rows with errors %d (%.3f%%)",
-                 f"{reporting_date:%Y-%m-%d}", "LC_ACTUAL" if k == 0 else "SIMULATED", len(book),
+                 f"{reporting_date:%Y-%m-%d}", base_source if k == 0 else "SIMULATED", len(book),
                  f"{book['balance'].sum():,.2f}",
                  " ".join(f"{b}={int(buckets.get(b, 0))}" for b in ON_BOOK),
                  exits or "-", len(manifest), 100 * len(manifest) / written["rows"])

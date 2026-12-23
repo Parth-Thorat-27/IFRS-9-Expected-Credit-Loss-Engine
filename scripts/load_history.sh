@@ -21,6 +21,7 @@ done
 
 require_env APP_USER APP_USER_PASSWORD
 wait_for_db 300
+container_can_write logs
 run_id=$(sql_value ECL "SELECT pkg_batch_log.new_run_id FROM dual")
 log "run $run_id: parameters"
 bash "$ROOT_DIR/scripts/load_params.sh" --run-id "$run_id"

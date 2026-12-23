@@ -22,6 +22,7 @@ esac
 require_env ORACLE_PASSWORD APP_USER APP_USER_PASSWORD
 log "waiting for the database"
 wait_for_db 600
+container_can_write logs reports
 
 log "directory objects and grants (as SYSTEM)"
 run_sql SYSTEM db/00_directories.sql "$APP_USER"

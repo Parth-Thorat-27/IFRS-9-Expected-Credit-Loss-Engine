@@ -27,14 +27,13 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import brier_score_loss, roc_auc_score
 
 from ecl import ecl_vector, features, markdown, validation
-from ecl.config import CONFIG_DIR, DOCS_DIR, MODELS_DIR, PROCESSED_DIR, RAW_DIR, REPORTS_DIR
+from ecl.config import CONFIG_DIR, DOCS_DIR, MODELS_DIR, PROCESSED_DIR, RAW_FILE, REPORTS_DIR, write_doc
 from ecl.log import get_logger
 from ecl.pd import term_to_12m
 from train_pd_model import X_COLUMNS, build_pipeline
 
 log = get_logger("validate_model")
 
-RAW_FILE = RAW_DIR / "accepted_2007_to_2018Q4.csv"
 BASE_MONTH = "20190331"      # the one real month-end; later months are simulated
 DEFAULT_LAG = 4              # last payment, a missed due date a month later, then 90 days
 LAGS = (3, 4, 5)
@@ -150,7 +149,7 @@ def write_chart(table: pd.DataFrame, path) -> None:
         points = " ".join(f"{x(a):.1f},{y(v):.1f}" for a, v in t[column].items())
         parts.append(f'<polyline points="{points}" fill="none" stroke="{colour}" stroke-width="2.5"{dash}/>'
                      f'<text x="{right + 8}" y="{y(t[column].iloc[-1]) + 4:.1f}" fill="{colour}">{label}</text>')
-    path.parent.mkdir(exist_ok=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(parts + ["</svg>"]) + "\n", encoding="utf-8", newline="\n")
 
 
@@ -289,8 +288,7 @@ def main() -> None:
         "- The factors come from loans issued up to 2015, and the live book is mostly newer.",
         "- Prepayments lower the actual default rate here, but the engine's exposure schedule still ignores them.", "",
     ]
-    (DOCS_DIR / "model_validation.md").write_text("\n".join(lines), encoding="utf-8", newline="\n")
-    log.info("wrote docs/model_validation.md")
+    log.info("wrote %s", write_doc("model_validation.md", "\n".join(lines)))
 
 
 if __name__ == "__main__":

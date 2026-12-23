@@ -33,7 +33,7 @@ from sklearn.preprocessing import FunctionTransformer, OneHotEncoder, StandardSc
 
 from ecl import features, markdown
 from ecl.batchlog import batch_step
-from ecl.config import DOCS_DIR, MODELS_DIR
+from ecl.config import MODELS_DIR, ROOT_DIR, write_doc
 from ecl.db import connect, get_setting, read_frame
 from ecl.log import get_logger
 from ecl.pd import apply_floor, term_to_12m
@@ -47,6 +47,7 @@ TEST_YEAR = 2015
 MAX_TEST_AUC = 0.90
 
 MODEL_FILE = MODELS_DIR / "pd_model.joblib"
+ARTIFACT = MODEL_FILE.relative_to(ROOT_DIR).as_posix()
 METADATA_FILE = MODELS_DIR / "pd_model.json"
 X_COLUMNS = features.NUMERIC_FEATURES + features.CATEGORICAL_FEATURES
 
@@ -127,7 +128,7 @@ def register(conn, version: str, train: pd.DataFrame, test: pd.DataFrame, m: dic
             ks_test=m["ks_test"], brier_test=m["brier_test"],
             features=json.dumps({"numeric": features.NUMERIC_FEATURES,
                                  "categorical": features.CATEGORICAL_FEATURES}),
-            artifact=f"models/{MODEL_FILE.name}")
+            artifact=ARTIFACT)
     conn.commit()
 
 
@@ -254,7 +255,7 @@ def write_report(version: str, train: pd.DataFrame, test: pd.DataFrame, m: dict,
         "- Matured vintages end in 2015, so the model reflects 2007-2015 underwriting and economic conditions.",
         "",
     ]
-    (DOCS_DIR / "model_report.md").write_text("\n".join(lines), encoding="utf-8", newline="\n")
+    write_doc("model_report.md", "\n".join(lines))
 
 
 def main() -> None:
@@ -302,11 +303,11 @@ def main() -> None:
                        .assign(size=lambda d: d["coef"].abs()).nlargest(12, "size"))
 
             version = f"PD_LR_{datetime.now():%Y%m%d_%H%M%S}"
-            MODELS_DIR.mkdir(exist_ok=True)
+            MODELS_DIR.mkdir(parents=True, exist_ok=True)
             joblib.dump(model, MODEL_FILE)
             METADATA_FILE.write_text(json.dumps({
                 "model_version": version,
-                "artifact": f"models/{MODEL_FILE.name}",
+                "artifact": ARTIFACT,
                 "features": {"numeric": features.NUMERIC_FEATURES, "categorical": features.CATEGORICAL_FEATURES},
                 "training_issue_dates": [f"{train['issue_d'].min():%Y-%m-%d}", f"{train['issue_d'].max():%Y-%m-%d}"],
                 "test_issue_dates": [f"{test['issue_d'].min():%Y-%m-%d}", f"{test['issue_d'].max():%Y-%m-%d}"],

@@ -23,7 +23,7 @@ import platform
 from datetime import date
 
 from ecl import markdown
-from ecl.config import DOCS_DIR, ROOT_DIR
+from ecl.config import ROOT_DIR, write_doc
 from ecl.db import connect
 from ecl.log import get_logger
 
@@ -180,7 +180,7 @@ def write_report(rd: date, loans: int, month_rows: int, db_version: str, r: dict
         "number type and the amount of work per loan mattered more than loop versus single statement.",
         "",
     ]
-    (DOCS_DIR / "performance.md").write_text("\n".join(lines), encoding="utf-8", newline="\n")
+    write_doc("performance.md", "\n".join(lines))
     log.info("wrote docs/performance.md")
 
 
