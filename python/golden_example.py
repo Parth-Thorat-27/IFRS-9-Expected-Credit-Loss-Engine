@@ -25,7 +25,7 @@ def golden_block() -> str:
              f"{m.loss:.4f}"] for m in months]
     rows.append(["**Total**", "", "", f"{sum(m.marginal_pd for m in months):.6f}", "", f"**{stage1:.4f}**"])
     finals = []
-    for stage, rate in ((1, 0.01), (2, 0.05), (3, 0.40)):
+    for stage, rate in ((1, 0.01), (2, 0.05), (3, 0.25)):
         model = ecl_math.model_ecl(stage, B, RATE, N, PD, LGD)
         floor_amount, final, applied = ecl_math.final_ecl(model, rate, B)
         finals.append([f"Stage {stage}", f"${model:,.2f}", f"{rate:.0%} = ${floor_amount:,.2f}",

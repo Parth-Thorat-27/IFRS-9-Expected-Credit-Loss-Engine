@@ -152,3 +152,10 @@ def test_a_killed_run_restarted_from_score_pd_matches_a_clean_run(cur, month, cl
         time.sleep(2)
     assert restart.returncode == 0, restart.stdout[-3000:]
     assert fingerprint(cur, month) == clean_run
+
+
+def test_a_finished_month_can_be_restarted_from_a_late_step(cur, month, clean_run):
+    """Its input files are already in the archive, which the archive step must accept."""
+    again = run_batch(f"{month:%Y-%m-%d}", "--from-step", "run_ecl")
+    assert again.returncode == 0, again.stdout[-3000:]
+    assert fingerprint(cur, month) == clean_run

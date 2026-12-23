@@ -243,6 +243,20 @@ With these in place, the Phase 11 check "floor_applied is Y exactly where the fl
 ## D-029 · After the build · Loans in arrears checked against the roll rates
 
 - **Added:** `python/arrears_backtest.py`. The validation in D-026 leaves late loans out, because the engine handles them through DPD multipliers. This covers them. `V_ROLL_RATE` counts how loans move between DPD bands each month, and twelve steps of that matrix give a 12-month PD per band.
-- **Found:** the project disagrees with itself. The simulator's roll-rate matrix sends most loans that are 61-90 days late into default within a year. The spec's illustrative multipliers (2, 3.5 and 6) give them a much lower PD.
+- **Found:** the project disagrees with itself. The simulator's roll-rate matrix sends 90% of loans that are 61-90 days late into default within a year, while the spec's illustrative multiplier of 6 gives them a 48% PD. The other two late bands are just as far apart.
+- **What it is worth:** with the multipliers the roll rates imply (5.6, 11.7 and 18.7 instead of 2, 3.5 and 6), the September 2019 provision would be $59.76M instead of $51.73M, 15.5% higher.
 - **The engine and its results are unchanged,** for the same reason as D-026. The report shows the multipliers the roll rates imply and what they would do to the provision.
 - **What it doesn't show:** the months after March 2019 are simulated from that same matrix, so this is a consistency check, not evidence about real borrowers.
+
+## D-030 · After the build · The Stage 3 floor corrected from 40% to 25%, from the RBI text
+
+- **Spec:** 40% for the first year in Stage 3, with a note to check it against the directions, because the figure came from secondary sources.
+- **Found:** para 82(3) of the directions sets 25% for unsecured retail loans in their first year of Stage 3, and 100% after that. The 40% belongs to the unsecured part of other loan types, such as corporate loans (para 82(1)). The other five floor values were right.
+- **Done:** the parameter file, the golden example and its test use 25%, and the parameter file names its source. [rbi_mapping.md](rbi_mapping.md) compares the rest of the engine with the directions, gaps included.
+- **Effect on the published results: none.** The lowest LGD in use is 88%, so neither floor can bind on a Stage 3 loan. Recalculating all seven months on the real data confirmed it: every summary export stayed byte for byte the same. Only the floor columns of the loan-level file changed.
+
+## D-031 · After the build · The published results reproduced on Linux
+
+- The whole project was run again from the Kaggle download on a Linux machine, with the parameters as published. All seven months gave the same loans, balance and final ECL to the cent. The eight CSVs in `docs/sample_report/` came out byte for byte the same, and so did the README's results section and `docs/model_validation.md`.
+- Only the run date and the model version (a timestamp) differed, so the committed files keep the original ones.
+- **Found on the way:** restarting a finished month from a late step (`--from-step run_ecl`) failed at `archive`, because its input files were already in the archive. The step now accepts that, and `tests/test_batch_rerun.py` covers it.

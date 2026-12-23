@@ -122,12 +122,14 @@ database. It changes none of the results above.
 
 The method, tables and limits are in [docs/model_validation.md](docs/model_validation.md).
 
-`python/arrears_backtest.py` does the same for loans that are already late. The
-engine multiplies their PD by 2, 3.5 or 6 depending on days past due, and the
-simulator's own roll rates say that is too little. On the synthetic demo it uses
-a 12-month PD of 60% for loans 61-90 days late, where the roll rates give 89%.
-Closing the gap in every late band would add 12% to the demo's provision. The
-multipliers are unchanged ([D-029](docs/decisions.md)).
+`python/arrears_backtest.py` does the same for loans that are already late
+([docs/arrears_backtest.md](docs/arrears_backtest.md)):
+
+- **Their PDs are too low.** The engine multiplies the PD by 2, 3.5 or 6 depending on days past due. For loans 61-90 days late that gives a 12-month PD of 48%, where the simulator's own roll rates give 90%.
+- **Closing that gap would raise the September 2019 ECL by 15.5%,** from $51.7M to $59.8M. The roll rates are simulated, so this shows the engine disagrees with its own book, not how real borrowers behave.
+
+[docs/rbi_mapping.md](docs/rbi_mapping.md) checks the engine against the RBI
+directions paragraph by paragraph, gaps included.
 
 ## How to run it
 
@@ -234,7 +236,7 @@ PL/SQL.
 - **RBI floors.** The final ECL is never below the floor:
   - Stage 1: 1% of balance. Stage 2: 5%.
   - Restructured (forbearance) loans: 5% in Stage 1, 10% in Stage 2.
-  - Stage 3: 40% for the first 12 months, 100% after that.
+  - Stage 3: 25% for the first 12 months, 100% after that.
 - **Two engines.** `run_v2` is the production engine: one set-based `INSERT ... SELECT` over a month-index row source. `run_v1` is a deliberately row-by-row loop. Both must agree to the cent on every loan ([docs/performance.md](docs/performance.md)).
 
 ## Project structure
@@ -279,6 +281,8 @@ ifrs9-ecl-engine/
 | [methodology.md](docs/methodology.md) | Staging, PD, LGD, EAD, ECL, scenarios, floors, the golden worked example |
 | [model_report.md](docs/model_report.md) | PD model data, features, out-of-time results, calibration by decile (generated) |
 | [model_validation.md](docs/model_validation.md) | PD backtest by loan age, challenger model, stability, engine recalculated in Python (generated) |
+| [arrears_backtest.md](docs/arrears_backtest.md) | PDs of late loans against roll rates, sensitivities, how severe the scenarios are (generated) |
+| [rbi_mapping.md](docs/rbi_mapping.md) | The RBI directions paragraph by paragraph: what the engine does and where it falls short |
 | [performance.md](docs/performance.md) | Row-by-row against set-based ECL, measured (generated) |
 | [data_dictionary.md](docs/data_dictionary.md) | Every table and column, from the Oracle comments (generated) |
 | [data_profile.md](docs/data_profile.md) | Profile of the raw data and the choices made from it (generated) |

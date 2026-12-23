@@ -22,12 +22,12 @@
     <scenario code="DOWNSIDE" weight="0.30" pdMultiplier="1.30"/>
     <scenario code="SEVERE" weight="0.10" pdMultiplier="1.80"/>
   </scenarios>
-  <floors source="RBI final ECL directions, unsecured retail; verify against Annex N">
+  <floors source="RBI/DOR/2026-27/398 of 27 April 2026, para 82(3) unsecured retail and 82(4)(xiv) restructured">
     <floor stage="1" restructured="N" rate="0.0100"/>
     <floor stage="2" restructured="N" rate="0.0500"/>
     <floor stage="1" restructured="Y" rate="0.0500"/>
     <floor stage="2" restructured="Y" rate="0.1000"/>
-    <floor stage="3" monthsInStage3From="0" monthsInStage3To="12" rate="0.4000"/>
+    <floor stage="3" monthsInStage3From="0" monthsInStage3To="12" rate="0.2500"/>
     <floor stage="3" monthsInStage3From="12" rate="1.0000"/>
   </floors>
 </eclParameters>

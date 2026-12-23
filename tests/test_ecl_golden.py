@@ -7,7 +7,7 @@ re-derived independently in python/ecl/ecl_math.py, never from the PL/SQL):
     payment $470.73, monthly hazard 0.42653%
     Stage 1 (12 months)  model $298.69  floor 1% = $100.00   final $298.69
     Stage 2 (lifetime)   model $393.52  floor 5% = $500.00   final $500.00 (floor applied)
-    Stage 3 (first year) model $8,000   floor 40% = $4,000   final $8,000.00
+    Stage 3 (first year) model $8,000   floor 25% = $2,500   final $8,000.00
 
 Three levels: the Python maths, the PL/SQL row function fn_ecl_loan, and the
 whole engine (run_v2 and run_v1 on golden loans for a test date, first with
@@ -27,7 +27,7 @@ B, RATE, N, PD, LGD = 10_000.0, 0.12, 24, 0.05, 0.80
 EXPECTED = {  # stage: (model ECL, floor rate, floor amount, final ECL, floor applied)
     1: (298.69, 0.01, 100.00, 298.69, "N"),
     2: (393.52, 0.05, 500.00, 500.00, "Y"),
-    3: (8000.00, 0.40, 4000.00, 8000.00, "N"),
+    3: (8000.00, 0.25, 2500.00, 8000.00, "N"),
 }
 TEST_DATE = date(2000, 1, 31)
 LOANS = {999_000_001: 1, 999_000_002: 2, 999_000_003: 3}   # loan id -> stage
